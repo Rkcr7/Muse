@@ -45,10 +45,17 @@
     },
     {
       "key": "MUSE_REPLY_FONT",
-      "label": "Reply handwriting",
+      "label": "Reply font",
       "kind": "select",
-      "options": ["", "DancingScript.ttf", "Caveat-Regular.ttf", "PatrickHand-Regular.ttf", "ShadowsIntoLight-Regular.ttf"],
-      "help": "The font Muse writes replies in. Empty = built-in Dancing Script. (Drop your own .ttf in the app's fonts/ folder to add more.)"
+      "options": ["", "DancingScript.ttf", "Caveat-Regular.ttf", "PatrickHand-Regular.ttf", "ShadowsIntoLight-Regular.ttf", "Kalam-Regular.ttf", "GochiHand-Regular.ttf", "IndieFlower-Regular.ttf", "AtkinsonHyperlegible-Regular.ttf"],
+      "help": "How Muse writes replies. Empty = Dancing Script. Kalam covers Hindi/Devanagari; Atkinson Hyperlegible is a clean reading face. Drop your own .ttf in the app's fonts/ folder to add more."
+    },
+    {
+      "key": "MUSE_CODE_FONT",
+      "label": "Code font",
+      "kind": "select",
+      "options": ["", "SpaceMono-Regular.ttf", "CourierPrime-Regular.ttf"],
+      "help": "Monospace face for code blocks. Empty = Space Mono."
     },
     {
       "key": "MUSE_REPLY_PX",

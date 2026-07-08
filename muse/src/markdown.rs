@@ -150,7 +150,20 @@ pub fn parse_inline(s: &str) -> Vec<Span> {
         }
     }
     push(&mut spans, &mut buf, bold, italic);
-    spans
+    // Coalesce adjacent runs with identical styling (e.g. a flushed buffer
+    // split by a literal marker) so the output is minimal. Code spans stay
+    // separate — they render in a distinct face.
+    let mut merged: Vec<Span> = Vec::new();
+    for s in spans {
+        if let Some(last) = merged.last_mut() {
+            if !last.code && !s.code && last.bold == s.bold && last.italic == s.italic {
+                last.text.push_str(&s.text);
+                continue;
+            }
+        }
+        merged.push(s);
+    }
+    merged
 }
 
 #[cfg(test)]
