@@ -11,7 +11,7 @@
 
 use crate::markdown::Block;
 use crate::script::{self, Line};
-use crate::surface::Surface;
+use crate::surface::{Surface, BLACK};
 use ab_glyph::FontRef;
 
 /// A rendered line ready to place: its pixel mask, x offset, and the vertical
@@ -21,6 +21,10 @@ pub struct TLine {
     pub line: Line,
     pub x: i32,
     pub top_gap: i32,
+    /// Code line — gets a black left-rule bar so code reads as a distinct block.
+    pub code: bool,
+    /// Heading line — drawn bold.
+    pub heading: bool,
 }
 
 /// Extra leading between consecutive lines, as a fraction of text size.
@@ -46,7 +50,7 @@ pub fn layout(
             Block::Heading { level, spans } => {
                 let px = base_px * if *level <= 1 { 1.35 } else { 1.15 };
                 let text = spans_text(spans);
-                push_wrapped(&mut out, prose, &text, px, left, max_w, gap, /*embolden*/ true);
+                push_wrapped(&mut out, prose, &text, px, left, max_w, gap, /*heading*/ true);
             }
             Block::Paragraph { spans } => {
                 let text = spans_text(spans);
@@ -68,7 +72,13 @@ pub fn layout(
                     } else {
                         (script::rasterize_line(prose, l, base_px), left + indent)
                     };
-                    out.push(TLine { line: rendered, x, top_gap: if i == 0 { gap } else { 0 } });
+                    out.push(TLine {
+                        line: rendered,
+                        x,
+                        top_gap: if i == 0 { gap } else { 0 },
+                        code: false,
+                        heading: false,
+                    });
                 }
             }
             Block::Code { lines } => {
@@ -83,6 +93,8 @@ pub fn layout(
                             line: script::rasterize_line(mono, &seg, code_px),
                             x: cx,
                             top_gap: if first { gap } else { 0 },
+                            code: true,
+                            heading: false,
                         });
                         first = false;
                     }
@@ -92,6 +104,8 @@ pub fn layout(
                             line: script::rasterize_line(mono, " ", code_px),
                             x: cx,
                             top_gap: 0,
+                            code: true,
+                            heading: false,
                         });
                         first = false;
                     }
@@ -114,6 +128,18 @@ fn leading(line: &Line) -> i32 {
 /// Vertical advance for a line (its height + leading). Caller adds `top_gap`.
 pub fn advance(line: &Line) -> i32 {
     line.height as i32 + leading(line)
+}
+
+/// Draw a laid-out line with its styling: a black left-rule bar for code lines
+/// (so code reads as a distinct block on the mono panel), and bold for
+/// headings. The reply text is always black.
+pub fn draw_line(surf: &mut Surface, tl: &TLine, y: i32) {
+    if tl.code {
+        // A crisp black left-rule beside the code column.
+        let bar_x = (tl.x - 12).max(0) as usize;
+        surf.fill_rect(bar_x, y.max(0) as usize, 3, tl.line.height, BLACK);
+    }
+    blit(surf, &tl.line, tl.x, y, BLACK, tl.heading);
 }
 
 /// Stamp a rendered line's inked pixels onto the surface at (x, y). `embolden`
@@ -145,7 +171,7 @@ fn push_wrapped(
     left: i32,
     max_w: i32,
     gap: i32,
-    _embolden: bool,
+    heading: bool,
 ) {
     let lines = script::wrap(font, text, px, max_w as f32);
     for (i, l) in lines.iter().enumerate() {
@@ -153,6 +179,8 @@ fn push_wrapped(
             line: script::rasterize_line(font, l, px),
             x: left,
             top_gap: if i == 0 { gap } else { 0 },
+            code: false,
+            heading,
         });
     }
 }

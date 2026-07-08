@@ -738,8 +738,9 @@ fn run() -> std::io::Result<()> {
                             disp.full_refresh(surf.w, surf.h);
                             reveal_y = 60;
                         }
-                        typeset::blit(&mut surf, &tl.line, tl.x, reveal_y, BLACK, false);
-                        disp.update(tl.x, reveal_y, tl.line.width as i32, tl.line.height as i32, true);
+                        typeset::draw_line(&mut surf, &tl, reveal_y);
+                        let uw = tl.line.width as i32 + 16; // include the code rule
+                        disp.update((tl.x - 12).max(0), reveal_y, uw, tl.line.height as i32, true);
                         reveal_y += typeset::advance(&tl.line);
                     }
                     reveal_next = Instant::now() + Duration::from_millis(ms.max(1));
