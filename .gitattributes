@@ -2,3 +2,10 @@
 # Windows checkout never produces CRLF that breaks '#!/bin/bash' shebangs.
 *.sh text eol=lf
 *.rs text eol=lf
+
+# Binary assets — never apply line-ending conversion (would corrupt them).
+*.ttf binary
+*.png binary
+*.gif binary
+*.so binary
+*.rcc binary
