@@ -22,6 +22,7 @@ mod script;
 mod surface;
 mod touch;
 mod transcript;
+mod typeset;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -88,6 +89,24 @@ fn load_font_bytes() -> Vec<u8> {
             eprintln!("muse: reply font {name:?} not found; using built-in Dancing Script");
         }
     }
+    FONT_TTF.to_vec()
+}
+
+/// Load a font named by `env_key` (a .ttf filename in the app dir or fonts/),
+/// falling back to `default_file`, then to the built-in. Used for the code font.
+fn load_named_font_bytes(env_key: &str, default_file: &str) -> Vec<u8> {
+    let name = std::env::var(env_key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_file.to_string());
+    for p in [name.clone(), format!("fonts/{name}")] {
+        if let Ok(b) = std::fs::read(&p) {
+            eprintln!("muse: {env_key} = {p}");
+            return b;
+        }
+    }
+    eprintln!("muse: {env_key} font {name:?} not found; using built-in");
     FONT_TTF.to_vec()
 }
 
@@ -244,6 +263,11 @@ fn run() -> std::io::Result<()> {
     let font = FontRef::try_from_slice(&font_bytes)
         .or_else(|_| FontRef::try_from_slice(FONT_TTF))
         .map_err(std::io::Error::other)?;
+    // The monospace face for code blocks (MUSE_CODE_FONT, default Space Mono).
+    let mono_bytes = load_named_font_bytes("MUSE_CODE_FONT", "SpaceMono-Regular.ttf");
+    let mono = FontRef::try_from_slice(&mono_bytes)
+        .or_else(|_| FontRef::try_from_slice(FONT_TTF))
+        .map_err(std::io::Error::other)?;
     // Read once (not per-loop): the pen-rest delay before a page commits/sends.
     let idle_commit = idle_commit_dur();
 
@@ -312,6 +336,9 @@ fn run() -> std::io::Result<()> {
     // content on the current page; `reply_y0` is where the reply begins.
     let mut live_bottom: i32 = 60; // top margin of a fresh page
     let mut reply_y0: i32 = 0;
+    // After a turn is shown, the page is kept for reading; the next time the
+    // pen starts writing we clear to a fresh page (the turn is saved in `nb`).
+    let mut fresh_page_pending = false;
     let mut state = State::Listening { last_pen: None };
     let mut pen_down = false;
     // The turn being remembered: strokes captured at commit, transcript and
@@ -339,9 +366,24 @@ fn run() -> std::io::Result<()> {
             break;
         }
         if let Some(ref mut t) = touch_dev {
-            if t.drain_check_quit() {
-                eprintln!("muse: 5-finger quit");
-                break;
+            match t.drain() {
+                touch::Gesture::Quit => {
+                    eprintln!("muse: 5-finger quit");
+                    break;
+                }
+                touch::Gesture::PrevPage => {
+                    if matches!(state, State::Listening { .. }) && nb.flip(-1) {
+                        nb.render_current(&mut surf);
+                        disp.full_refresh(surf.w, surf.h);
+                    }
+                }
+                touch::Gesture::NextPage => {
+                    if matches!(state, State::Listening { .. }) && nb.flip(1) {
+                        nb.render_current(&mut surf);
+                        disp.full_refresh(surf.w, surf.h);
+                    }
+                }
+                touch::Gesture::None => {}
             }
         }
 
@@ -388,7 +430,7 @@ fn run() -> std::io::Result<()> {
                     let _ = pd.drain();
                 }
                 if let Some(ref mut td) = touch_dev {
-                    let _ = td.drain_check_quit();
+                    let _ = td.drain();
                 }
                 p.drain_pressed();
                 power_grace = Instant::now() + Duration::from_secs(3);
@@ -413,6 +455,12 @@ fn run() -> std::io::Result<()> {
                 }
                 match state {
                     State::Listening { ref mut last_pen } => {
+                        if !pen_down && fresh_page_pending {
+                            surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+                            disp.full_refresh(surf.w, surf.h);
+                            fresh_page_pending = false;
+                            live_bottom = 60;
+                        }
                         pen_down = true;
                         let d = match s.tool {
                             pen::Tool::Pen => {
@@ -449,6 +497,12 @@ fn run() -> std::io::Result<()> {
                     stylus_on = true;
                     stylus_tapped = true;
                     if let State::Listening { ref mut last_pen } = state {
+                        if !pen_down && fresh_page_pending {
+                            surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+                            disp.full_refresh(surf.w, surf.h);
+                            fresh_page_pending = false;
+                            live_bottom = 60;
+                        }
                         pen_down = true;
                         let r = 2 + ev.d.clamp(0, 100) / 45;
                         let d = user_ink.pen_point(&mut surf, ev.x, ev.y, r);
@@ -561,69 +615,86 @@ fn run() -> std::io::Result<()> {
                 }
             }
 
-            State::Thinking { rx, pulse, blot_on, since } => match rx.try_recv() {
-                Ok(result) => {
-                    surf.fill_rect(SCREEN_W / 2 - 14, SCREEN_H / 2 - 14, 28, 28, WHITE);
-                    disp.update(SCREEN_W as i32 / 2 - 14, SCREEN_H as i32 / 2 - 14, 28, 28, true);
-                    // First streamed event: start writing now; keep the
-                    // receiver so the rest of the reply can append itself.
-                    match result {
-                        Ok(Event::Show(id)) => {
-                            // An incantation: the rest of this turn is the
-                            // conjured memory, not a reply. (rx drops here.)
-                            match conjure(&font, &store, id, &mut surf, &disp) {
-                                Some(st) => st,
-                                None => {
-                                    eprintln!("muse: memory {id} is missing");
-                                    let plan = plan_reply(&font, &oracle_excuse("lost page"), None);
-                                    turn_failed = true;
-                                    State::Replying { plan, next: Instant::now(), rx: None }
-                                }
-                            }
-                        }
-                        Ok(Event::Ink(text)) => {
-                            turn_reply.push_str(&text);
-                            let plan = plan_reply(&font, &text, Some(reply_y0));
-                            State::Replying { plan, next: Instant::now(), rx: Some(rx) }
-                        }
-                        Ok(Event::Transcript(t)) => {
-                            // Transcript with no prose (model skipped the
-                            // reply): remember the words, keep waiting.
-                            turn_transcript = Some(t);
-                            State::Thinking { rx, pulse, blot_on, since }
-                        }
-                        Err(e) => {
+            State::Thinking { rx, pulse, blot_on, since } => {
+                // Accumulate the streamed reply; render the whole, formatted
+                // answer once the stream completes (fast model → ~1-2s). A dot
+                // pulses below the writing meanwhile.
+                let mut complete = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(Ok(Event::Ink(t))) => turn_reply.push_str(&t),
+                        Ok(Ok(Event::Transcript(t))) => turn_transcript = Some(t),
+                        Ok(Ok(Event::Show(_))) => {} // memory recall is a later phase
+                        Ok(Err(e)) => {
                             eprintln!("muse: oracle failed: {e}");
                             turn_failed = true;
-                            let plan = plan_reply(&font, &oracle_excuse(&e), Some(reply_y0));
-                            State::Replying { plan, next: Instant::now(), rx: None }
+                            if turn_reply.trim().is_empty() {
+                                turn_reply = oracle_excuse(&e);
+                            }
+                            complete = true;
+                            break;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            complete = true;
+                            break;
                         }
                     }
                 }
-                Err(mpsc::TryRecvError::Empty) => {
-                    if since.elapsed() >= ORACLE_PATIENCE {
-                        // The oracle never answered (stalled stream, dead pi):
-                        // stop pulsing and say so instead of thinking forever.
-                        eprintln!("muse: oracle timed out after {}s", ORACLE_PATIENCE.as_secs());
-                        surf.fill_rect(SCREEN_W / 2 - 14, SCREEN_H / 2 - 14, 28, 28, WHITE);
-                        disp.update(SCREEN_W as i32 / 2 - 14, SCREEN_H as i32 / 2 - 14, 28, 28, true);
-                        let plan = plan_reply(&font, &oracle_excuse("timed out"), Some(reply_y0));
-                        State::Replying { plan, next: Instant::now(), rx: None }
-                    } else if pulse.elapsed() >= Duration::from_millis(600) {
-                        let (cx, cy) = (SCREEN_W as i32 / 2, SCREEN_H as i32 / 2);
-                        if blot_on {
-                            surf.fill_rect(cx as usize - 14, cy as usize - 14, 28, 28, WHITE);
-                        } else {
-                            surf.stamp(cx, cy, 9, BLACK);
+                if !complete && since.elapsed() >= ORACLE_PATIENCE {
+                    eprintln!("muse: oracle timed out after {}s", ORACLE_PATIENCE.as_secs());
+                    turn_failed = true;
+                    if turn_reply.trim().is_empty() {
+                        turn_reply = oracle_excuse("timed out");
+                    }
+                    complete = true;
+                }
+                if complete {
+                    // Clear the thinking dot, then render the formatted reply.
+                    surf.fill_rect(
+                        (SCREEN_W / 2).saturating_sub(12),
+                        (reply_y0 as usize).saturating_sub(12),
+                        24,
+                        24,
+                        WHITE,
+                    );
+                    if turn_reply.trim().is_empty() {
+                        turn_reply = "…".to_string();
+                    }
+                    live_bottom = render_reply(
+                        &mut surf, &disp, &mut nb, &font, &mono, turn_reply.trim(), reply_y0,
+                    );
+                    // Keep the finished page on screen to read; save it to the
+                    // notebook; the next stroke turns to a fresh page.
+                    let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+                    nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
+                    nb.go_to_last();
+                    fresh_page_pending = true;
+                    if !turn_failed && turn_reply.trim() != "…" {
+                        if let Some(ref mut s) = store {
+                            s.append(
+                                turn_id,
+                                turn_transcript.as_deref().unwrap_or(""),
+                                turn_reply.trim(),
+                                &turn_strokes,
+                            );
                         }
-                        disp.update(cx - 14, cy - 14, 28, 28, true);
-                        State::Thinking { rx, pulse: Instant::now(), blot_on: !blot_on, since }
+                    }
+                    turn_strokes = Vec::new();
+                    State::Listening { last_pen: None }
+                } else if pulse.elapsed() >= Duration::from_millis(500) {
+                    let (cx, cy) = (SCREEN_W as i32 / 2, reply_y0 + 8);
+                    if blot_on {
+                        surf.fill_rect((cx as usize).saturating_sub(10), (cy as usize).saturating_sub(10), 20, 20, WHITE);
                     } else {
-                        State::Thinking { rx, pulse, blot_on, since }
+                        surf.stamp(cx, cy, 7, BLACK);
                     }
+                    disp.update(cx - 12, cy - 12, 24, 24, true);
+                    State::Thinking { rx, pulse: Instant::now(), blot_on: !blot_on, since }
+                } else {
+                    State::Thinking { rx, pulse, blot_on, since }
                 }
-                Err(mpsc::TryRecvError::Disconnected) => State::Listening { last_pen: None },
-            },
+            }
 
             State::Replying { mut plan, next, mut rx } => {
                 // More of the reply may still be streaming in: append each
@@ -858,21 +929,53 @@ fn region_all_white(surf: &Surface, region: BBox) -> bool {
 /// but specific enough to act on. The raw error still goes to stderr.
 fn oracle_excuse(e: &str) -> String {
     if e.contains("no oracle") {
-        "The diary lies dormant: it found no oracle. \
-         Put an API key in oracle.env, then open me again."
-            .into()
+        "No model configured yet. Add an API key with `remagic config muse`, then reopen Muse.".into()
     } else if e.starts_with("http 401") || e.starts_with("http 403") {
-        "The oracle refused the diary's key. Check MUSE_OPENAI_KEY in oracle.env.".into()
+        "The model refused the API key. Check it with `remagic config muse`.".into()
     } else if e.starts_with("http ") {
         let code = e.split(':').next().unwrap_or("an error");
-        format!("The oracle rejected the diary's plea ({code}). Check the model and endpoint in oracle.env.")
+        format!("The model rejected the request ({code}). Check the model name and endpoint in your settings.")
     } else if e.contains("request failed") || e.contains("timed out") {
-        "The diary cannot reach its oracle. Is the tablet connected to Wi-Fi?".into()
+        "Couldn't reach the model — is the tablet on Wi-Fi?".into()
     } else if e.contains("empty reply") {
-        "The spirit read your words but said nothing. Write again.".into()
+        "The model read your words but said nothing. Write again.".into()
     } else {
-        "The ink blurred before it could answer. Write again.".into()
+        "Something went wrong reaching the model. Write again.".into()
     }
+}
+
+/// Render a full reply as typeset Markdown, flowing across pages. A line that
+/// would overrun the page moves whole to the next page (never cut off); when a
+/// page fills it is saved to the notebook and the reply continues on a fresh
+/// page. Returns the final content bottom (screen y).
+fn render_reply(
+    surf: &mut Surface,
+    disp: &display::Display,
+    nb: &mut notebook::Notebook,
+    prose: &FontRef,
+    mono: &FontRef,
+    text: &str,
+    start_y: i32,
+) -> i32 {
+    let blocks = markdown::parse(text);
+    let max_w = SCREEN_W as i32 - 2 * MARGIN_X;
+    let lines = typeset::layout(&blocks, prose, mono, reply_px(), MARGIN_X, max_w);
+    let bottom = SCREEN_H as i32 - 40;
+    let mut y = start_y;
+    for tl in &lines {
+        y += tl.top_gap;
+        if y + tl.line.height as i32 > bottom {
+            let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+            nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
+            disp.full_refresh(surf.w, surf.h);
+            surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+            y = 60;
+        }
+        typeset::blit(surf, &tl.line, tl.x, y, BLACK, false);
+        y += typeset::advance(&tl.line);
+    }
+    disp.full_refresh(surf.w, surf.h);
+    y
 }
 
 /// Summon a remembered page: snapshot today's page, clear the paper, and plan
