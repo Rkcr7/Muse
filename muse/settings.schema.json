@@ -79,6 +79,13 @@
       "help": "How long to wait after you lift the pen before sending (ms). Lower = faster reply; too low fires mid-thought. Empty = default (2000)."
     },
     {
+      "key": "MUSE_STREAM_MS",
+      "label": "Streaming speed",
+      "kind": "select",
+      "options": ["", "0", "12", "25", "45", "80"],
+      "help": "Per-line reveal delay as the answer appears (ms). 0 = show instantly; higher = slower, more animated. Empty = default (25)."
+    },
+    {
       "key": "MUSE_MEMORY_TURNS",
       "label": "Conversation depth",
       "kind": "text",

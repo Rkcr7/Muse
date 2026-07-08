@@ -73,6 +73,16 @@ fn fade_stages(default: u32) -> u32 {
         .unwrap_or(default)
 }
 
+/// Per-line delay (ms) when revealing a reply — the streaming feel. Config:
+/// MUSE_STREAM_MS (0 = show instantly, clamped to 400), default 25.
+fn stream_ms() -> u64 {
+    std::env::var("MUSE_STREAM_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|v| v.min(400))
+        .unwrap_or(25)
+}
+
 /// Reply font bytes. Config: MUSE_REPLY_FONT = a .ttf filename shipped in the
 /// app dir (checked in `.` and `fonts/`, since the launcher cd's to the app
 /// dir). Falls back to the built-in Dancing Script if unset or unreadable.
@@ -132,6 +142,9 @@ enum State {
     Drinking { stage: u32, next: Instant, region: BBox, rx: OracleRx },
     Thinking { rx: OracleRx, pulse: Instant, blot_on: bool, since: Instant },
     Replying { plan: WritePlan, next: Instant, rx: Option<OracleRx> },
+    /// Reveal the typeset reply line-by-line (the streaming feel): draw one
+    /// line per tick with a partial update, page-turning when the page fills.
+    Revealing { lines: Vec<typeset::TLine>, idx: usize, y: i32, next: Instant },
     Lingering { until: Instant, region: BBox },
     FadingReply { stage: u32, next: Instant, region: BBox },
     /// The guide panel. `panel: None` = dismissed, waiting for pen-up so the
@@ -336,9 +349,20 @@ fn run() -> std::io::Result<()> {
     // content on the current page; `reply_y0` is where the reply begins.
     let mut live_bottom: i32 = 60; // top margin of a fresh page
     let mut reply_y0: i32 = 0;
-    // After a turn is shown, the page is kept for reading; the next time the
-    // pen starts writing we clear to a fresh page (the turn is saved in `nb`).
+    // Only set when the live page is genuinely full: the next time the pen
+    // starts writing we save the page to `nb` and clear to a fresh one.
+    // Otherwise turns simply stack down the page (smooth, no refresh).
     let mut fresh_page_pending = false;
+    // While flipping back through history, the live (writing) page is snapshotted
+    // here so the next pen stroke restores it exactly — flipping never loses work.
+    let mut live_snapshot: Option<Vec<u8>> = None;
+    // Progressive reveal (streaming): laid-out lines waiting to be inked, the
+    // current draw y, how many reply blocks have been laid out, and the pace
+    // clock. Reset at the start of each turn.
+    let mut reveal_q: Vec<typeset::TLine> = Vec::new();
+    let mut reveal_y: i32 = 0;
+    let mut revealed_blocks: usize = 0;
+    let mut reveal_next = Instant::now();
     let mut state = State::Listening { last_pen: None };
     let mut pen_down = false;
     // The turn being remembered: strokes captured at commit, transcript and
@@ -371,16 +395,35 @@ fn run() -> std::io::Result<()> {
                     eprintln!("muse: 5-finger quit");
                     break;
                 }
+                // Page flip — ONLY when idle (not mid-writing), so a resting
+                // palm never triggers it. Swipe right = older, left = newer.
                 touch::Gesture::PrevPage => {
-                    if matches!(state, State::Listening { .. }) && nb.flip(-1) {
-                        nb.render_current(&mut surf);
-                        disp.full_refresh(surf.w, surf.h);
+                    let idle = matches!(state, State::Listening { .. }) && !pen_down && user_ink.is_empty();
+                    if idle {
+                        if live_snapshot.is_none() {
+                            if !nb.is_empty() {
+                                live_snapshot = Some(surf.copy_rect(0, 0, surf.w, SCREEN_H));
+                                nb.go_to_last();
+                                nb.render_current(&mut surf);
+                                disp.full_refresh(surf.w, surf.h);
+                            }
+                        } else if nb.flip(-1) {
+                            nb.render_current(&mut surf);
+                            disp.full_refresh(surf.w, surf.h);
+                        }
                     }
                 }
                 touch::Gesture::NextPage => {
-                    if matches!(state, State::Listening { .. }) && nb.flip(1) {
-                        nb.render_current(&mut surf);
-                        disp.full_refresh(surf.w, surf.h);
+                    let idle = matches!(state, State::Listening { .. }) && !pen_down && user_ink.is_empty();
+                    if idle && live_snapshot.is_some() {
+                        if nb.flip(1) {
+                            nb.render_current(&mut surf);
+                            disp.full_refresh(surf.w, surf.h);
+                        } else if let Some(snap) = live_snapshot.take() {
+                            // Past the newest saved page → back to the live page.
+                            surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
+                            disp.full_refresh(surf.w, surf.h);
+                        }
                     }
                 }
                 touch::Gesture::None => {}
@@ -455,11 +498,11 @@ fn run() -> std::io::Result<()> {
                 }
                 match state {
                     State::Listening { ref mut last_pen } => {
-                        if !pen_down && fresh_page_pending {
-                            surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
-                            disp.full_refresh(surf.w, surf.h);
-                            fresh_page_pending = false;
-                            live_bottom = 60;
+                        if !pen_down {
+                            start_new_writing(
+                                &mut surf, &disp, &mut nb, &mut live_snapshot,
+                                &mut fresh_page_pending, &mut live_bottom,
+                            );
                         }
                         pen_down = true;
                         let d = match s.tool {
@@ -497,11 +540,11 @@ fn run() -> std::io::Result<()> {
                     stylus_on = true;
                     stylus_tapped = true;
                     if let State::Listening { ref mut last_pen } = state {
-                        if !pen_down && fresh_page_pending {
-                            surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
-                            disp.full_refresh(surf.w, surf.h);
-                            fresh_page_pending = false;
-                            live_bottom = 60;
+                        if !pen_down {
+                            start_new_writing(
+                                &mut surf, &disp, &mut nb, &mut live_snapshot,
+                                &mut fresh_page_pending, &mut live_bottom,
+                            );
                         }
                         pen_down = true;
                         let r = 2 + ev.d.clamp(0, 100) / 45;
@@ -592,6 +635,10 @@ fn run() -> std::io::Result<()> {
                         // The reply goes just below the writing, in place.
                         reply_y0 = (user_ink.bbox.y1 + 48).min(SCREEN_H as i32 - 200);
                         user_ink.clear(); // strokes already saved to turn_strokes
+                        reveal_q.clear();
+                        reveal_y = reply_y0;
+                        revealed_blocks = 0;
+                        reveal_next = Instant::now();
                         State::Thinking { rx, pulse: Instant::now(), blot_on: false, since: Instant::now() }
                     }
                 }
@@ -616,15 +663,15 @@ fn run() -> std::io::Result<()> {
             }
 
             State::Thinking { rx, pulse, blot_on, since } => {
-                // Accumulate the streamed reply; render the whole, formatted
-                // answer once the stream completes (fast model → ~1-2s). A dot
-                // pulses below the writing meanwhile.
+                // Stream: accumulate chunks, lay out each reply block the moment
+                // it's finished, and ink the queued lines at the streaming pace —
+                // so the answer appears progressively as the model generates it.
                 let mut complete = false;
                 loop {
                     match rx.try_recv() {
                         Ok(Ok(Event::Ink(t))) => turn_reply.push_str(&t),
                         Ok(Ok(Event::Transcript(t))) => turn_transcript = Some(t),
-                        Ok(Ok(Event::Show(_))) => {} // memory recall is a later phase
+                        Ok(Ok(Event::Show(_))) => {}
                         Ok(Err(e)) => {
                             eprintln!("muse: oracle failed: {e}");
                             turn_failed = true;
@@ -649,27 +696,58 @@ fn run() -> std::io::Result<()> {
                     }
                     complete = true;
                 }
-                if complete {
-                    // Clear the thinking dot, then render the formatted reply.
+                if complete && turn_reply.trim().is_empty() && !turn_failed {
+                    turn_reply = "…".to_string();
+                }
+
+                // Lay out newly-finished blocks. While still streaming, hold the
+                // LAST block back (it may still grow / a code fence may close);
+                // once complete, lay out everything.
+                let blocks = markdown::parse(turn_reply.trim());
+                let stable = if complete { blocks.len() } else { blocks.len().saturating_sub(1) };
+                let max_w = SCREEN_W as i32 - 2 * MARGIN_X;
+                while revealed_blocks < stable {
+                    let mut ls = typeset::layout(
+                        &blocks[revealed_blocks..revealed_blocks + 1],
+                        &font, &mono, reply_px(), MARGIN_X, max_w,
+                    );
+                    reveal_q.append(&mut ls);
+                    revealed_blocks += 1;
+                }
+
+                // Ink queued lines at the streaming pace (0 ms = all at once).
+                let ms = stream_ms();
+                if !reveal_q.is_empty() && Instant::now() >= reveal_next {
+                    // First ink clears the thinking dot.
                     surf.fill_rect(
                         (SCREEN_W / 2).saturating_sub(12),
                         (reply_y0 as usize).saturating_sub(12),
-                        24,
-                        24,
-                        WHITE,
+                        24, 24, WHITE,
                     );
-                    if turn_reply.trim().is_empty() {
-                        turn_reply = "…".to_string();
+                    let batch = if ms == 0 { reveal_q.len() } else { 1 };
+                    for _ in 0..batch {
+                        if reveal_q.is_empty() {
+                            break;
+                        }
+                        let tl = reveal_q.remove(0);
+                        reveal_y += tl.top_gap;
+                        if reveal_y + tl.line.height as i32 > SCREEN_H as i32 - 40 {
+                            let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+                            nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
+                            surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+                            disp.full_refresh(surf.w, surf.h);
+                            reveal_y = 60;
+                        }
+                        typeset::blit(&mut surf, &tl.line, tl.x, reveal_y, BLACK, false);
+                        disp.update(tl.x, reveal_y, tl.line.width as i32, tl.line.height as i32, true);
+                        reveal_y += typeset::advance(&tl.line);
                     }
-                    live_bottom = render_reply(
-                        &mut surf, &disp, &mut nb, &font, &mono, turn_reply.trim(), reply_y0,
-                    );
-                    // Keep the finished page on screen to read; save it to the
-                    // notebook; the next stroke turns to a fresh page.
-                    let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
-                    nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
-                    nb.go_to_last();
-                    fresh_page_pending = true;
+                    reveal_next = Instant::now() + Duration::from_millis(ms.max(1));
+                }
+
+                if complete && revealed_blocks >= blocks.len() && reveal_q.is_empty() {
+                    // Done streaming and revealing: save the turn; the answer
+                    // stays on the page (smooth continuation — no wipe).
                     if !turn_failed && turn_reply.trim() != "…" {
                         if let Some(ref mut s) = store {
                             s.append(
@@ -681,8 +759,11 @@ fn run() -> std::io::Result<()> {
                         }
                     }
                     turn_strokes = Vec::new();
+                    live_bottom = reveal_y.max(reply_y0);
+                    fresh_page_pending = live_bottom > SCREEN_H as i32 - 380;
                     State::Listening { last_pen: None }
-                } else if pulse.elapsed() >= Duration::from_millis(500) {
+                } else if reveal_y == reply_y0 && reveal_q.is_empty() && pulse.elapsed() >= Duration::from_millis(500) {
+                    // Nothing inked yet: pulse the thinking dot.
                     let (cx, cy) = (SCREEN_W as i32 / 2, reply_y0 + 8);
                     if blot_on {
                         surf.fill_rect((cx as usize).saturating_sub(10), (cy as usize).saturating_sub(10), 20, 20, WHITE);
@@ -693,6 +774,43 @@ fn run() -> std::io::Result<()> {
                     State::Thinking { rx, pulse: Instant::now(), blot_on: !blot_on, since }
                 } else {
                     State::Thinking { rx, pulse, blot_on, since }
+                }
+            }
+
+            State::Revealing { lines, mut idx, mut y, next } => {
+                if Instant::now() < next {
+                    State::Revealing { lines, idx, y, next }
+                } else if idx >= lines.len() {
+                    // Done: the answer stays on the page (smooth continuation).
+                    // Only mark a fresh page if this page is now genuinely full.
+                    live_bottom = y;
+                    fresh_page_pending = live_bottom > SCREEN_H as i32 - 380;
+                    turn_strokes = Vec::new();
+                    State::Listening { last_pen: None }
+                } else {
+                    // Reveal one line (or all at once when the delay is 0).
+                    let ms = stream_ms();
+                    let batch = if ms == 0 { lines.len() } else { 1 };
+                    for _ in 0..batch {
+                        if idx >= lines.len() {
+                            break;
+                        }
+                        let tl = &lines[idx];
+                        y += tl.top_gap;
+                        if y + tl.line.height as i32 > SCREEN_H as i32 - 40 {
+                            // Page full mid-reveal: save it, continue on a fresh page.
+                            let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+                            nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
+                            surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+                            disp.full_refresh(surf.w, surf.h);
+                            y = 60;
+                        }
+                        typeset::blit(&mut surf, &tl.line, tl.x, y, BLACK, false);
+                        disp.update(tl.x, y, tl.line.width as i32, tl.line.height as i32, true);
+                        y += typeset::advance(&tl.line);
+                        idx += 1;
+                    }
+                    State::Revealing { lines, idx, y, next: Instant::now() + Duration::from_millis(ms) }
                 }
             }
 
@@ -941,6 +1059,34 @@ fn oracle_excuse(e: &str) -> String {
         "The model read your words but said nothing. Write again.".into()
     } else {
         "Something went wrong reaching the model. Write again.".into()
+    }
+}
+
+/// Called at the first pen stroke of a new turn. Restores the live page if the
+/// reader had flipped back through history, then — only if the live page is
+/// genuinely full — saves it to the notebook and clears to a fresh page.
+/// Otherwise does nothing, so turns simply stack down the page (smooth).
+fn start_new_writing(
+    surf: &mut Surface,
+    disp: &display::Display,
+    nb: &mut notebook::Notebook,
+    live_snapshot: &mut Option<Vec<u8>>,
+    fresh_page_pending: &mut bool,
+    live_bottom: &mut i32,
+) {
+    if let Some(snap) = live_snapshot.take() {
+        // Return from flipping history to the live writing page, exactly as it was.
+        surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
+        disp.full_refresh(surf.w, surf.h);
+    }
+    if *fresh_page_pending {
+        let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+        nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
+        surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+        disp.full_refresh(surf.w, surf.h);
+        nb.go_to_last();
+        *fresh_page_pending = false;
+        *live_bottom = 60;
     }
 }
 

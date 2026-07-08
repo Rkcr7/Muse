@@ -139,8 +139,10 @@ impl StreamParser {
         // is stripped here so the writer never sees ⟦…⟧ glyphs inked.
         if self.delivered < effective {
             if let Some(cut) = sentence_cut(&full[..effective], self.delivered) {
-                let chunk = strip_directives(&clean(&full[self.delivered..cut]));
-                if !chunk.is_empty() {
+                // Emit the RAW slice (newlines + indentation preserved) so the
+                // typeset renderer sees real Markdown; only strip ⟦…⟧ directives.
+                let chunk = strip_directives(&full[self.delivered..cut]);
+                if !chunk.trim().is_empty() {
                     self.emitted_any = true;
                     out.push(Ok(Event::Ink(chunk)));
                 }
@@ -150,8 +152,8 @@ impl StreamParser {
 
         if done {
             if self.delivered < effective {
-                let rest = strip_directives(&clean(full[self.delivered..effective].trim()));
-                if !rest.is_empty() {
+                let rest = strip_directives(&full[self.delivered..effective]);
+                if !rest.trim().is_empty() {
                     self.emitted_any = true;
                     out.push(Ok(Event::Ink(rest)));
                 }
@@ -629,7 +631,7 @@ fn strip_directives(s: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    out // whitespace/newlines preserved for Markdown
 }
 
 /// End of the LAST complete sentence in `text` after byte offset `from`:
@@ -830,7 +832,9 @@ mod tests {
         assert_eq!(
             ev,
             vec![
-                Event::Ink("Who writes to me?".into()),
+                // Raw slice: the inter-sentence space is preserved (no trim), so
+                // accumulation reconstructs "Hello. Who writes to me?" exactly.
+                Event::Ink(" Who writes to me?".into()),
                 Event::Transcript("it rained all night".into())
             ]
         );
@@ -909,9 +913,10 @@ mod tests {
 
     #[test]
     fn strip_directives_removes_spans() {
-        assert_eq!(strip_directives("a \u{27e6}show:1\u{27e7} b"), "a b");
+        // Whitespace is now preserved (Markdown needs it); only the ⟦…⟧ span goes.
+        assert_eq!(strip_directives("a \u{27e6}show:1\u{27e7} b"), "a  b");
         assert_eq!(strip_directives("plain text"), "plain text");
-        assert_eq!(strip_directives("tail \u{27e6}show:2"), "tail");
+        assert_eq!(strip_directives("tail \u{27e6}show:2"), "tail ");
     }
 
     #[test]
