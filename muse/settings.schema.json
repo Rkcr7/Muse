@@ -1,0 +1,87 @@
+{
+  "title": "Muse — model settings",
+  "env": "oracle.env",
+  "fields": [
+    {
+      "key": "MUSE_OPENAI_KEY",
+      "label": "API key",
+      "kind": "secret",
+      "placeholder": "sk-… / AIza…",
+      "help": "Stored only on the tablet."
+    },
+    {
+      "key": "MUSE_OPENAI_BASE",
+      "label": "API base URL",
+      "kind": "text",
+      "placeholder": "https://api.openai.com/v1"
+    },
+    {
+      "key": "MUSE_OPENAI_MODEL",
+      "label": "Model",
+      "kind": "text",
+      "placeholder": "gemini-3.5-flash",
+      "help": "Must be vision-capable. A fast model keeps replies instant."
+    },
+    {
+      "key": "MUSE_OPENAI_REASONING",
+      "label": "Reasoning effort",
+      "kind": "select",
+      "options": ["", "low", "medium", "high"],
+      "help": "Thinking models only (Gemini 3.x, o-series); 'low' starts ink sooner. Leave empty otherwise."
+    },
+    {
+      "key": "MUSE_OPENAI_MAX_TOKENS",
+      "label": "Max tokens",
+      "kind": "text",
+      "placeholder": "2000",
+      "help": "Runaway guard. Thinking models count hidden reasoning tokens against it — keep it roomy."
+    },
+    {
+      "key": "MUSE_MEMORY_TURNS",
+      "label": "Conversation depth",
+      "kind": "text",
+      "placeholder": "12",
+      "help": "How many recent turns Muse carries into a reply."
+    },
+    {
+      "key": "MUSE_MEMORY",
+      "label": "Remember the conversation",
+      "kind": "select",
+      "options": ["", "off"],
+      "help": "On (default) keeps the conversation so follow-ups continue the thread; 'off' disables memory."
+    },
+    {
+      "key": "MUSE_TZ_OFFSET",
+      "label": "Timezone offset",
+      "kind": "text",
+      "placeholder": "-4",
+      "help": "Hours from UTC, so dates read right."
+    }
+  ],
+  "presets": [
+    {
+      "name": "Gemini (fast)",
+      "values": {
+        "MUSE_OPENAI_BASE": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "MUSE_OPENAI_MODEL": "gemini-3.5-flash",
+        "MUSE_OPENAI_REASONING": "low"
+      }
+    },
+    {
+      "name": "OpenAI",
+      "values": {
+        "MUSE_OPENAI_BASE": "https://api.openai.com/v1",
+        "MUSE_OPENAI_MODEL": "gpt-4o-mini",
+        "MUSE_OPENAI_REASONING": ""
+      }
+    },
+    {
+      "name": "OpenRouter",
+      "values": {
+        "MUSE_OPENAI_BASE": "https://openrouter.ai/api/v1",
+        "MUSE_OPENAI_MODEL": "openai/gpt-4o-mini",
+        "MUSE_OPENAI_REASONING": ""
+      }
+    }
+  ]
+}

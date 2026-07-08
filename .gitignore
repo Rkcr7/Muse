@@ -1,0 +1,5 @@
+# Build artifacts and pulled/staged files — never committed.
+muse/target/
+muse/dist/
+quill/build/
+quill/vendor/
