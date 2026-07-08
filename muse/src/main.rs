@@ -307,9 +307,10 @@ fn run() -> std::io::Result<()> {
     // is kept as a page strip instead of being wiped. Empty until the first
     // turn completes.
     let mut nb = notebook::Notebook::new(SCREEN_H as i32, surf.w * surf.bpp());
-    // Per-turn on-screen geometry for capturing the Q+A strip into the notebook.
-    let mut turn_top: i32 = 0; // top row of the current turn's writing
-    let mut reply_y0: i32 = 0; // row where Muse's reply begins (below your ink)
+    // Live-page geometry: `live_bottom` is the screen row below the last
+    // content on the current page; `reply_y0` is where the reply begins.
+    let mut live_bottom: i32 = 60; // top margin of a fresh page
+    let mut reply_y0: i32 = 0;
     let mut state = State::Listening { last_pen: None };
     let mut pen_down = false;
     // The turn being remembered: strokes captured at commit, transcript and
@@ -533,10 +534,8 @@ fn run() -> std::io::Result<()> {
                             let _ = std::fs::remove_file(PNG_PATH);
                         }
                         // Notebook: KEEP the writing on screen (no drink/erase).
-                        // Record where this turn starts and where the reply goes,
-                        // so we can capture the whole Q+A strip when it's done.
-                        turn_top = user_ink.bbox.y0.max(0);
-                        reply_y0 = (user_ink.bbox.y1 + 48).min(SCREEN_H as i32 - 300);
+                        // The reply goes just below the writing, in place.
+                        reply_y0 = (user_ink.bbox.y1 + 48).min(SCREEN_H as i32 - 200);
                         user_ink.clear(); // strokes already saved to turn_strokes
                         State::Thinking { rx, pulse: Instant::now(), blot_on: false, since: Instant::now() }
                     }
@@ -701,18 +700,17 @@ fn run() -> std::io::Result<()> {
                             }
                         }
                         turn_strokes = Vec::new();
-                        // Notebook: capture the whole Q+A strip (your ink + the
-                        // reply) as one page leaf and show the live page — the
-                        // conversation is kept, not wiped.
-                        let top = turn_top.max(0);
-                        let bot = (plan.region.y1 + 24).min(SCREEN_H as i32);
-                        if bot > top {
-                            let h = bot - top;
-                            let bytes = surf.copy_rect(0, top as usize, surf.w, h as usize);
-                            nb.push(transcript::Kind::Reply, h, bytes);
-                            nb.go_to_last();
-                            nb.render_current(&mut surf);
+                        // Live-page management: the turn's content stays in place
+                        // (no wipe, no overwrite). When the page is nearly full,
+                        // capture the WHOLE page into the notebook and turn to a
+                        // fresh blank page so the next turn has room.
+                        live_bottom = (plan.region.y1 + 40).min(SCREEN_H as i32);
+                        if live_bottom > SCREEN_H as i32 - 500 {
+                            let bytes = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+                            nb.push(transcript::Kind::Reply, SCREEN_H as i32, bytes);
+                            surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
                             disp.full_refresh(surf.w, surf.h);
+                            live_bottom = 60;
                         }
                         State::Listening { last_pen: None }
                     } else {
