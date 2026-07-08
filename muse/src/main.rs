@@ -12,6 +12,7 @@ mod fb;
 mod help;
 mod ink;
 mod memory;
+mod notebook;
 mod oracle;
 mod pen;
 mod power;
