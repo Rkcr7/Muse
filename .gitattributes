@@ -1,0 +1,4 @@
+# Muse ships shell scripts to Linux (device + Docker build) — force LF so a
+# Windows checkout never produces CRLF that breaks '#!/bin/bash' shebangs.
+*.sh text eol=lf
+*.rs text eol=lf
