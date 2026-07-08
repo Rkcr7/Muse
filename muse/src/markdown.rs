@@ -59,7 +59,9 @@ pub fn parse(md: &str) -> Vec<Block> {
         } else if let Some((ordered, rest)) = list_item(lt) {
             flush_para(&mut blocks, &mut para);
             blocks.push(Block::ListItem { ordered, spans: parse_inline(rest) });
-        } else if lt.is_empty() {
+        } else if lt.is_empty() || is_hr(lt) {
+            // Blank line or a horizontal rule (---, ***, ___) ends a paragraph;
+            // the rule itself is not rendered (it would just be a stray line).
             flush_para(&mut blocks, &mut para);
         } else {
             para.push(line.to_string());
@@ -76,6 +78,16 @@ fn flush_para(blocks: &mut Vec<Block>, para: &mut Vec<String>) {
     let joined = para.join(" ");
     para.clear();
     blocks.push(Block::Paragraph { spans: parse_inline(&joined) });
+}
+
+/// A horizontal rule: a line of only -, *, or _ (three or more, one kind).
+fn is_hr(s: &str) -> bool {
+    for c in ['-', '*', '_'] {
+        if s.len() >= 3 && s.chars().all(|ch| ch == c) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `#`..`######` followed by a space → (level, rest).
