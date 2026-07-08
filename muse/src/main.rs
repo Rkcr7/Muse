@@ -303,6 +303,13 @@ fn run() -> std::io::Result<()> {
     };
 
     let mut user_ink = ink::Ink::new();
+    // The conversation notebook: each finished turn (your ink + Muse's reply)
+    // is kept as a page strip instead of being wiped. Empty until the first
+    // turn completes.
+    let mut nb = notebook::Notebook::new(SCREEN_H as i32, surf.w * surf.bpp());
+    // Per-turn on-screen geometry for capturing the Q+A strip into the notebook.
+    let mut turn_top: i32 = 0; // top row of the current turn's writing
+    let mut reply_y0: i32 = 0; // row where Muse's reply begins (below your ink)
     let mut state = State::Listening { last_pen: None };
     let mut pen_down = false;
     // The turn being remembered: strokes captured at commit, transcript and
@@ -525,8 +532,13 @@ fn run() -> std::io::Result<()> {
                         if std::env::var_os("MUSE_KEEP_PAGE").is_none() {
                             let _ = std::fs::remove_file(PNG_PATH);
                         }
-                        let region = user_ink.bbox;
-                        State::Drinking { stage: 0, next: Instant::now(), region, rx }
+                        // Notebook: KEEP the writing on screen (no drink/erase).
+                        // Record where this turn starts and where the reply goes,
+                        // so we can capture the whole Q+A strip when it's done.
+                        turn_top = user_ink.bbox.y0.max(0);
+                        reply_y0 = (user_ink.bbox.y1 + 48).min(SCREEN_H as i32 - 300);
+                        user_ink.clear(); // strokes already saved to turn_strokes
+                        State::Thinking { rx, pulse: Instant::now(), blot_on: false, since: Instant::now() }
                     }
                 }
                 _ => State::Listening { last_pen },
@@ -571,7 +583,7 @@ fn run() -> std::io::Result<()> {
                         }
                         Ok(Event::Ink(text)) => {
                             turn_reply.push_str(&text);
-                            let plan = plan_reply(&font, &text, None);
+                            let plan = plan_reply(&font, &text, Some(reply_y0));
                             State::Replying { plan, next: Instant::now(), rx: Some(rx) }
                         }
                         Ok(Event::Transcript(t)) => {
@@ -583,7 +595,7 @@ fn run() -> std::io::Result<()> {
                         Err(e) => {
                             eprintln!("muse: oracle failed: {e}");
                             turn_failed = true;
-                            let plan = plan_reply(&font, &oracle_excuse(&e), None);
+                            let plan = plan_reply(&font, &oracle_excuse(&e), Some(reply_y0));
                             State::Replying { plan, next: Instant::now(), rx: None }
                         }
                     }
@@ -595,7 +607,7 @@ fn run() -> std::io::Result<()> {
                         eprintln!("muse: oracle timed out after {}s", ORACLE_PATIENCE.as_secs());
                         surf.fill_rect(SCREEN_W / 2 - 14, SCREEN_H / 2 - 14, 28, 28, WHITE);
                         disp.update(SCREEN_W as i32 / 2 - 14, SCREEN_H as i32 / 2 - 14, 28, 28, true);
-                        let plan = plan_reply(&font, &oracle_excuse("timed out"), None);
+                        let plan = plan_reply(&font, &oracle_excuse("timed out"), Some(reply_y0));
                         State::Replying { plan, next: Instant::now(), rx: None }
                     } else if pulse.elapsed() >= Duration::from_millis(600) {
                         let (cx, cy) = (SCREEN_W as i32 / 2, SCREEN_H as i32 / 2);
@@ -689,10 +701,20 @@ fn run() -> std::io::Result<()> {
                             }
                         }
                         turn_strokes = Vec::new();
-                        let chars: usize = plan.strokes.iter().map(|s| s.len()).sum();
-                        let linger = Duration::from_millis(4000 + (chars as u64) * 2);
-                        let region = plan.region;
-                        State::Lingering { until: Instant::now() + linger.min(Duration::from_secs(20)), region }
+                        // Notebook: capture the whole Q+A strip (your ink + the
+                        // reply) as one page leaf and show the live page — the
+                        // conversation is kept, not wiped.
+                        let top = turn_top.max(0);
+                        let bot = (plan.region.y1 + 24).min(SCREEN_H as i32);
+                        if bot > top {
+                            let h = bot - top;
+                            let bytes = surf.copy_rect(0, top as usize, surf.w, h as usize);
+                            nb.push(transcript::Kind::Reply, h, bytes);
+                            nb.go_to_last();
+                            nb.render_current(&mut surf);
+                            disp.full_refresh(surf.w, surf.h);
+                        }
+                        State::Listening { last_pen: None }
                     } else {
                         State::Replying { plan, next: Instant::now() + Duration::from_millis(14), rx }
                     }

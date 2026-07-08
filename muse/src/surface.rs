@@ -139,7 +139,7 @@ impl Surface {
     }
 
     #[inline]
-    fn bpp(&self) -> usize {
+    pub fn bpp(&self) -> usize {
         match self.fmt {
             PixFmt::Rgb565 => 2,
             PixFmt::Rgb32 => 4,
