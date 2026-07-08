@@ -11,6 +11,7 @@ mod display;
 mod fb;
 mod help;
 mod ink;
+mod markdown;
 mod memory;
 mod notebook;
 mod oracle;
