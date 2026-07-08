@@ -35,7 +35,17 @@ use surface::{Surface, BLACK, FADED, WHITE};
 const FONT_TTF: &[u8] = include_bytes!("../fonts/DancingScript.ttf");
 const PNG_PATH: &str = "/tmp/muse-page.png";
 
-const IDLE_COMMIT: Duration = Duration::from_millis(2800);
+/// How long the pen must rest before a page commits and sends to the model —
+/// the biggest controllable latency. Config: MUSE_IDLE_COMMIT_MS (clamped
+/// 500..=6000), default 2000. Shorter = snappier; too short fires mid-thought.
+fn idle_commit_dur() -> Duration {
+    let ms = std::env::var("MUSE_IDLE_COMMIT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| (500..=6000).contains(&v))
+        .unwrap_or(2000);
+    Duration::from_millis(ms)
+}
 /// How long the diary waits on a silent oracle before giving up on the turn.
 /// Generous: thinking models can lead with a long silence.
 const ORACLE_PATIENCE: Duration = Duration::from_secs(120);
@@ -232,6 +242,8 @@ fn run() -> std::io::Result<()> {
     let font = FontRef::try_from_slice(&font_bytes)
         .or_else(|_| FontRef::try_from_slice(FONT_TTF))
         .map_err(std::io::Error::other)?;
+    // Read once (not per-loop): the pen-rest delay before a page commits/sends.
+    let idle_commit = idle_commit_dur();
 
     let (disp, mut surf) = display::Display::open()?;
     let takeover = matches!(disp, display::Display::Quill);
@@ -464,7 +476,7 @@ fn run() -> std::io::Result<()> {
         // ---- state machine ----
         state = match state {
             State::Listening { last_pen } => match last_pen {
-                Some(t) if !pen_down && t.elapsed() >= IDLE_COMMIT && !user_ink.is_empty() => {
+                Some(t) if !pen_down && t.elapsed() >= idle_commit && !user_ink.is_empty() => {
                     if region_all_white(&surf, user_ink.bbox) {
                         // Everything was erased before the pause: nothing to
                         // commit (and no phantom "?" from erased strokes).

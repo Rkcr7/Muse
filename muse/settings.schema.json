@@ -65,6 +65,13 @@
       "help": "Lower = snappier fade when ink is drunk/cleared. Empty = default."
     },
     {
+      "key": "MUSE_IDLE_COMMIT_MS",
+      "label": "Response delay",
+      "kind": "select",
+      "options": ["", "1000", "1500", "2000", "2800"],
+      "help": "How long to wait after you lift the pen before sending (ms). Lower = faster reply; too low fires mid-thought. Empty = default (2000)."
+    },
+    {
       "key": "MUSE_MEMORY_TURNS",
       "label": "Conversation depth",
       "kind": "text",

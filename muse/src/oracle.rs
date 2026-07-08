@@ -413,6 +413,10 @@ pub struct HttpOracle {
     max_tokens: u32,
     reasoning: Option<String>, // "reasoning_effort" value, e.g. "low"
     remember: bool,
+    // Built once and reused across turns so the TLS/TCP connection stays warm
+    // (keep-alive) — turns 2+ skip the handshake, the biggest per-turn latency
+    // win after commit. ureq::Agent is a cheap Arc-backed handle to clone.
+    agent: ureq::Agent,
 }
 
 impl HttpOracle {
@@ -442,7 +446,12 @@ impl HttpOracle {
             "muse: http oracle base={base} model={model} max_tokens={max_tokens} reasoning={}",
             reasoning.as_deref().unwrap_or("-")
         );
-        Ok(Self { base, key, model, max_tokens, reasoning, remember })
+        // One warm agent for the whole session (connection pool + keep-alive).
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(10))
+            .timeout_read(std::time::Duration::from_secs(90))
+            .build();
+        Ok(Self { base, key, model, max_tokens, reasoning, remember, agent })
     }
 
     pub fn ask(&self, png_path: &str, ctx: &TurnContext, tx: Sender<Result<Event, String>>) {
@@ -481,16 +490,11 @@ impl HttpOracle {
         let history_msgs = format_history(&ctx.history);
         let user_text = turn_text(ctx);
         let catalog_ids = ctx.catalog_ids.clone();
+        // Reuse the warm session agent (pooled keep-alive connection); cloning
+        // shares the pool, so turns after the first skip the TLS/TCP handshake.
+        let agent = self.agent.clone();
 
         thread::spawn(move || {
-            // Guard rails on the socket: without them a dropped connection or
-            // a stalled SSE stream leaves the diary "thinking" forever. The
-            // read timeout is per-read, so a healthy stream can run long —
-            // only silence trips it (thinking models can lead with ~a minute).
-            let agent = ureq::AgentBuilder::new()
-                .timeout_connect(std::time::Duration::from_secs(10))
-                .timeout_read(std::time::Duration::from_secs(90))
-                .build();
 
             // OpenAI chat-completions with a data-URI image part, streaming.
             // The token-cap field is provider-dependent: OpenAI's newest
