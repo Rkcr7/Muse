@@ -19,6 +19,7 @@ mod qtfb;
 mod script;
 mod surface;
 mod touch;
+mod transcript;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
