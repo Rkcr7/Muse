@@ -37,11 +37,46 @@
       "help": "Runaway guard. Thinking models count hidden reasoning tokens against it — keep it roomy."
     },
     {
+      "key": "MUSE_EXTRA_INSTRUCTIONS",
+      "label": "Custom instructions",
+      "kind": "text",
+      "placeholder": "e.g. always answer in Hindi; be very concise",
+      "help": "Standing preferences Muse follows every reply. Free text."
+    },
+    {
+      "key": "MUSE_REPLY_FONT",
+      "label": "Reply handwriting",
+      "kind": "select",
+      "options": ["", "DancingScript.ttf", "Caveat-Regular.ttf", "PatrickHand-Regular.ttf", "ShadowsIntoLight-Regular.ttf"],
+      "help": "The font Muse writes replies in. Empty = built-in Dancing Script. (Drop your own .ttf in the app's fonts/ folder to add more.)"
+    },
+    {
+      "key": "MUSE_REPLY_PX",
+      "label": "Reply text size",
+      "kind": "select",
+      "options": ["", "72", "84", "96", "112", "128"],
+      "help": "Bigger = larger handwriting, fewer words per line. Empty = default (96)."
+    },
+    {
+      "key": "MUSE_FADE_STAGES",
+      "label": "Ink fade speed",
+      "kind": "select",
+      "options": ["", "3", "6", "10", "14"],
+      "help": "Lower = snappier fade when ink is drunk/cleared. Empty = default."
+    },
+    {
       "key": "MUSE_MEMORY_TURNS",
       "label": "Conversation depth",
       "kind": "text",
       "placeholder": "12",
       "help": "How many recent turns Muse carries into a reply."
+    },
+    {
+      "key": "MUSE_SESSION_GAP_MINS",
+      "label": "New-conversation gap",
+      "kind": "text",
+      "placeholder": "30",
+      "help": "Minutes of inactivity after which the next page starts a fresh conversation."
     },
     {
       "key": "MUSE_MEMORY",

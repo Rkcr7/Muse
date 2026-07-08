@@ -39,8 +39,45 @@ const IDLE_COMMIT: Duration = Duration::from_millis(2800);
 /// How long the diary waits on a silent oracle before giving up on the turn.
 /// Generous: thinking models can lead with a long silence.
 const ORACLE_PATIENCE: Duration = Duration::from_secs(120);
-const REPLY_PX: f32 = 96.0;
 const MARGIN_X: i32 = 120;
+
+/// Reply text size in px. Config: MUSE_REPLY_PX (clamped 24..=200), default 96.
+fn reply_px() -> f32 {
+    std::env::var("MUSE_REPLY_PX")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|&v| (24.0..=200.0).contains(&v))
+        .unwrap_or(96.0)
+}
+
+/// Dissolve/fade animation length. Config: MUSE_FADE_STAGES (clamped 1..=40).
+/// Fewer stages = snappier fade. `default` differs per phase (commit vs reply).
+fn fade_stages(default: u32) -> u32 {
+    std::env::var("MUSE_FADE_STAGES")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&v| (1..=40).contains(&v))
+        .unwrap_or(default)
+}
+
+/// Reply font bytes. Config: MUSE_REPLY_FONT = a .ttf filename shipped in the
+/// app dir (checked in `.` and `fonts/`, since the launcher cd's to the app
+/// dir). Falls back to the built-in Dancing Script if unset or unreadable.
+fn load_font_bytes() -> Vec<u8> {
+    if let Ok(name) = std::env::var("MUSE_REPLY_FONT") {
+        let name = name.trim();
+        if !name.is_empty() {
+            for p in [name.to_string(), format!("fonts/{name}")] {
+                if let Ok(b) = std::fs::read(&p) {
+                    eprintln!("muse: reply font = {p}");
+                    return b;
+                }
+            }
+            eprintln!("muse: reply font {name:?} not found; using built-in Dancing Script");
+        }
+    }
+    FONT_TTF.to_vec()
+}
 
 const USAGE: &str = "\
 muse — the diary of Tom Riddle
@@ -189,7 +226,12 @@ fn build_ctx(store: &Option<memory::MemoryStore>) -> oracle::TurnContext {
 }
 
 fn run() -> std::io::Result<()> {
-    let font = FontRef::try_from_slice(FONT_TTF).map_err(std::io::Error::other)?;
+    // Owned bytes (built-in or a user font from the app dir) that `font` borrows
+    // for the rest of run(); see load_font_bytes / MUSE_REPLY_FONT.
+    let font_bytes = load_font_bytes();
+    let font = FontRef::try_from_slice(&font_bytes)
+        .or_else(|_| FontRef::try_from_slice(FONT_TTF))
+        .map_err(std::io::Error::other)?;
 
     let (disp, mut surf) = display::Display::open()?;
     let takeover = matches!(disp, display::Display::Quill);
@@ -478,12 +520,12 @@ fn run() -> std::io::Result<()> {
             },
 
             State::Drinking { stage, next, region, rx } => {
-                const STAGES: u32 = 14;
+                let stages = fade_stages(14);
                 if Instant::now() >= next {
-                    ink::dissolve_pass(&mut surf, region, stage, STAGES);
+                    ink::dissolve_pass(&mut surf, region, stage, stages);
                     let (x, y, w, h) = region.rect();
                     disp.update(x, y, w, h, true);
-                    if stage + 1 >= STAGES {
+                    if stage + 1 >= stages {
                         user_ink.clear();
                         State::Thinking { rx, pulse: Instant::now(), blot_on: false, since: Instant::now() }
                     } else {
@@ -737,12 +779,12 @@ fn run() -> std::io::Result<()> {
             },
 
             State::FadingReply { stage, next, region } => {
-                const STAGES: u32 = 10;
+                let stages = fade_stages(10);
                 if Instant::now() >= next {
-                    ink::dissolve_pass(&mut surf, region, stage, STAGES);
+                    ink::dissolve_pass(&mut surf, region, stage, stages);
                     let (x, y, w, h) = region.rect();
                     disp.update(x, y, w, h, true);
-                    if stage + 1 >= STAGES {
+                    if stage + 1 >= stages {
                         disp.full_refresh(surf.w, surf.h);
                         State::Listening { last_pen: None }
                     } else {
@@ -869,9 +911,10 @@ fn conjure(
 /// Lay out reply text and produce screen-space strokes. `y_start` continues a
 /// streamed reply below its previous chunk; None places the first chunk.
 fn plan_reply(font: &FontRef, text: &str, y_start: Option<i32>) -> WritePlan {
+    let px = reply_px();
     let max_w = (SCREEN_W as i32 - 2 * MARGIN_X) as f32;
-    let lines = script::wrap(font, text, REPLY_PX, max_w);
-    let line_h = (REPLY_PX * 1.25) as i32;
+    let lines = script::wrap(font, text, px, max_w);
+    let line_h = (px * 1.25) as i32;
     let total_h = line_h * lines.len() as i32;
     let mut y = y_start.unwrap_or(((SCREEN_H as i32 - total_h) / 3).max(60));
     let mut strokes = Vec::new();
@@ -883,7 +926,7 @@ fn plan_reply(font: &FontRef, text: &str, y_start: Option<i32>) -> WritePlan {
     };
 
     for line_text in &lines {
-        let mut raster = script::rasterize_line(font, line_text, REPLY_PX);
+        let mut raster = script::rasterize_line(font, line_text, px);
         script::thin(&mut raster);
         let line_strokes = script::trace(&raster);
         let x0 = (SCREEN_W as i32 - raster.width as i32) / 2;

@@ -14,6 +14,10 @@ install -m 755 "$BIN" dist/muse/muse
 install -m 755 ../quill/build/libquill.so dist/muse/
 install -m 755 scripts/appload-launch.sh scripts/muse-takeover.sh dist/muse/
 install -m 644 external.manifest.json icon.png oracle.env.example settings.schema.json dist/muse/
+# Selectable reply fonts (MUSE_REPLY_FONT); the built-in default is embedded in
+# the binary, these are the extra choices the config UI offers.
+mkdir -p dist/muse/fonts
+install -m 644 fonts/*.ttf dist/muse/fonts/
 
 echo "staged: $(du -sh dist/muse | cut -f1) in dist/muse/"
 echo "publish with: remagic publish dist/muse -catalog-dir <remagic checkout>"

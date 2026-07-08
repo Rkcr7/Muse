@@ -461,11 +461,22 @@ impl HttpOracle {
             .map(|r| format!("\"reasoning_effort\":{},", json_quote(r)))
             .unwrap_or_default();
 
-        let system = if self.remember {
+        let mut system = if self.remember {
             format!("{PERSONA}{MEMORY_PROTOCOL}")
         } else {
             PERSONA.to_string()
         };
+        // Standing user preferences from config (MUSE_EXTRA_INSTRUCTIONS): e.g.
+        // "always answer in Hindi", "be very concise", "explain like I'm five".
+        if let Ok(extra) = std::env::var("MUSE_EXTRA_INSTRUCTIONS") {
+            let extra = extra.trim();
+            if !extra.is_empty() {
+                system.push_str(
+                    "\n\nThe writer has set these standing preferences — always follow them: ",
+                );
+                system.push_str(extra);
+            }
+        }
         // Conversational memory: recent turns as prior user/assistant pairs.
         let history_msgs = format_history(&ctx.history);
         let user_text = turn_text(ctx);
