@@ -109,12 +109,61 @@ A reply can carry prose, a diagram *and* a table — each planned and drawn with
 - Recent pages ride along with each turn, so a conversation actually holds together.
 - Writing **"show me…"** can conjure a past page back in your own hand.
 
-### ⚡ Made to feel instant
-- Drives the e-ink panel directly through the vendor waveform engine (via **Quill**) for low-latency ink.
-- **Undo** (a stroke, or a whole question-and-answer turn), **palm rejection**, multi-page replies, and a **power-button** that sleeps on a press and crispens the page on a double-press.
+### ⚡ Made to feel instant & reliable
+- Drives the e-ink panel directly through the vendor waveform engine (via **Quill**) for low-latency ink — not the usual full-screen UI refresh.
+- **Multi-page replies** flow across pages automatically; long answers just keep going.
+- **Auto-retry** — a transient network or model hiccup is silently retried before you ever see a "couldn't reach the model" note.
+- **Palm rejection** — only a single, deliberate finger counts as a gesture; a resting palm is ignored.
 
 ### 🔧 Yours to tune
-Everything is configurable from a phone-friendly form (`remagic config muse`) — the model and endpoint, reply font and size, the full color palette (per-element hex), bold weights, memory, and whether diagrams are on. See **[Configuration](#configuration)**.
+Everything is configurable from a phone-friendly form (`remagic config muse`) — the model and endpoint, reply font and size, the full color palette (per-element hex), bold weights, memory depth, and whether diagrams are on. See **[Configuration](#configuration)**.
+
+---
+
+## The interface & controls
+
+Muse is a **full-screen, paper-first** app: a slim bar on top, your page below, and everything driven by the **pen**, **finger gestures**, and the **power button** — no keyboard.
+
+### The top bar
+
+A slim bar sits across the top at all times:
+
+| Control | What it does |
+|---|---|
+| **Muse** (left) | The wordmark. Also your home — you're on the live writing page. |
+| **page indicator** (center) | Shows `current / total` while you're browsing saved pages. |
+| **Undo** | Rubs out your **last pen stroke**; once there are no strokes left, it rolls back the **whole last turn** — removing your question *and* its answer together. |
+| **+ New** | Starts a fresh conversation (the current one is saved to Chats). |
+| **☰** (three bars, right) | Opens the **Chats** drawer. |
+
+### The Chats drawer
+
+Tap **☰** to slide open a panel of your saved conversations, **newest first**:
+
+- **Tap a row** (on its left) to reopen that conversation — it re-renders in full, with a small **drawn pencil** marking each of *your* questions in a warm sepia.
+- **Tap "Delete"** (right side of a row) to remove that chat.
+- Long lists **paginate**: **`^ Newer`** and **`v More`** at the bottom, with a page counter.
+- **Tap to the far right / re-tap** to close and return to your page.
+
+### Reading & page navigation
+
+- **Swipe left / right** with one finger to flip to the **next / previous** page of the current conversation.
+- While browsing, a **bottom scrubber** appears — a track with a marker and `current / total`; **tap anywhere on it to jump** straight to a page.
+- Replies that overrun a page continue on the next; you just swipe through them.
+
+### Gestures & buttons — the full list
+
+| Do this | Get this |
+|---|---|
+| **Write** with the pen below the bar, then **lift and pause** | The page commits and is sent; the answer **streams back in ink** |
+| **Short swipe** ← / → (one finger) | Next / previous page |
+| **Long, deliberate swipe** ← (one finger) | Start a **new page** (kept intentional, so a stray flick won't do it) |
+| **Tap** (one finger) | Press a bar control, a chat row, or the scrubber |
+| **Five-finger tap** | Quit Muse back to the launcher |
+| **Power — single press** | Sleep (a "the diary sleeps" page shows, then it suspends) |
+| **Power — double press** (within ~0.8 s) | **Crispen** — a full color refresh that develops the page's true colors |
+
+> On the color panel, streaming ink first appears in fast grayscale, then a color-refresh pass develops the real hues — the **double-press** triggers that pass on demand.
 
 ---
 
