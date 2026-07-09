@@ -262,12 +262,14 @@ fn build_ctx(store: &Option<memory::MemoryStore>, conv_start: u64) -> oracle::Tu
         .and_then(|v| v.parse::<u64>().ok())
         .map(|m| m * 60)
         .unwrap_or(30 * 60);
-    let (catalog_lines, catalog_ids) = s.catalog(40);
     oracle::TurnContext {
         // conv_start filters out turns from before the current session (＋New).
         history: s.recent_dialogue(turns, gap_secs, conv_start),
-        catalog_lines,
-        catalog_ids,
+        // No catalog: it leaked ALL past pages to the model regardless of
+        // session (a leftover from riddle's recall feature). Only the current
+        // session's history is sent, so ＋New truly starts clean.
+        catalog_lines: Vec::new(),
+        catalog_ids: Vec::new(),
     }
 }
 
@@ -366,6 +368,10 @@ fn run() -> std::io::Result<()> {
     // While flipping back through history, the live (writing) page is snapshotted
     // here so the next pen stroke restores it exactly — flipping never loses work.
     let mut live_snapshot: Option<Vec<u8>> = None;
+    // Chats drawer: when open, `drawer_rows` holds each chat row's (id, y0, y1)
+    // and `drawer_under` the page snapshot to restore on close.
+    let mut drawer_rows: Option<Vec<(u64, i32, i32)>> = None;
+    let mut drawer_under: Vec<u8> = Vec::new();
     // Progressive reveal (streaming): laid-out lines waiting to be inked, the
     // current draw y, how many reply blocks have been laid out, and the pace
     // clock. Reset at the start of each turn.
@@ -377,9 +383,10 @@ fn run() -> std::io::Result<()> {
     // snap back to its first page (your question + the start of the answer) when
     // it finishes, instead of leaving you stranded on the last page.
     let mut turn_first_page: usize = 0;
-    // Start of the current conversation (unix secs). ＋New sets it to "now" so
-    // the model only sees this session's turns. 0 = carry all recent history.
-    let mut conv_start: u64 = 0;
+    // Start of the current conversation (unix secs). Each launch begins a fresh
+    // session; ＋New starts another. The model only sees this session's turns;
+    // past sessions live in the Chats drawer.
+    let mut conv_start: u64 = now_secs();
     let mut state = State::Listening { last_pen: None };
     let mut pen_down = false;
     // The turn being remembered: strokes captured at commit, transcript and
@@ -466,9 +473,40 @@ fn run() -> std::io::Result<()> {
                 }
                 touch::Gesture::Tap(px, py) => {
                     let idle = matches!(state, State::Listening { .. }) && !pen_down && user_ink.is_empty();
-                    if idle && bar_hit.hit_new(px, py) {
-                        // ＋New: fresh conversation on a blank page. The AI context
-                        // resets (conv_start = now); past chats stay saved.
+                    let panel_w = ((surf.w as i32) * 3 / 4).min(1160);
+                    if let Some(rows) = drawer_rows.take() {
+                        // Drawer open: tap a chat row to open it; tap right of the
+                        // panel (or a blank area) to close.
+                        let hit = if px < panel_w {
+                            rows.iter().find(|(_, y0, y1)| py >= *y0 && py <= *y1).copied()
+                        } else {
+                            None
+                        };
+                        if let Some((sid, _, _)) = hit {
+                            if let Some(ref s) = store {
+                                let turns = s.session_turns(sid);
+                                conv_start = sid;
+                                nb = notebook::Notebook::new(SCREEN_H as i32, surf.w * surf.bpp());
+                                live_bottom = reopen_session(&mut surf, &disp, &font, &mono, &mut nb, &turns);
+                                fresh_page_pending = live_bottom > SCREEN_H as i32 - 140;
+                                if nb.leaf_count() > 0 {
+                                    // Multi-page chat: show it from the top; the
+                                    // last page is the live one (swipe forward).
+                                    live_snapshot = Some(surf.copy_rect(0, 0, surf.w, SCREEN_H));
+                                    nb.set_page(0);
+                                    show_page(&mut surf, &disp, &font, &nb);
+                                } else {
+                                    live_snapshot = None;
+                                }
+                                eprintln!("muse: opened chat {sid}");
+                            }
+                        } else {
+                            // Close: restore the page that was under the drawer.
+                            surf.paste_rect(0, 0, surf.w, SCREEN_H, &drawer_under);
+                            disp.full_refresh(surf.w, surf.h);
+                        }
+                    } else if idle && bar_hit.hit_new(px, py) {
+                        // ＋New: fresh conversation on a blank page (context resets).
                         conv_start = now_secs();
                         nb = notebook::Notebook::new(SCREEN_H as i32, surf.w * surf.bpp());
                         live_snapshot = None;
@@ -479,8 +517,22 @@ fn run() -> std::io::Result<()> {
                         ui::draw_bar(&mut surf, &font, Some(&lbl));
                         disp.full_refresh(surf.w, surf.h);
                         eprintln!("muse: new conversation");
+                    } else if idle && bar_hit.hit_menu(px, py) {
+                        // Open the Chats drawer.
+                        drawer_under = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+                        let sessions = store.as_ref().map(|s| s.sessions()).unwrap_or_default();
+                        let rows = ui::draw_drawer(&mut surf, &font, &sessions);
+                        disp.full_refresh(surf.w, surf.h);
+                        drawer_rows = Some(rows);
+                    } else if idle && py < ui::BAR_H && px > (surf.w as i32) / 3 && px < (surf.w as i32) * 2 / 3 {
+                        // Tap the centered page indicator → jump back to the live page.
+                        if let Some(snap) = live_snapshot.take() {
+                            surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
+                            let lbl = page_label(&nb, true);
+                            ui::draw_bar(&mut surf, &font, Some(&lbl));
+                            disp.full_refresh(surf.w, surf.h);
+                        }
                     }
-                    // bar_hit.hit_menu(px, py) → the Chats drawer (next step).
                 }
                 touch::Gesture::None => {}
             }
@@ -812,6 +864,7 @@ fn run() -> std::io::Result<()> {
                         if let Some(ref mut s) = store {
                             s.append(
                                 turn_id,
+                                conv_start,
                                 turn_transcript.as_deref().unwrap_or(""),
                                 turn_reply.trim(),
                                 &turn_strokes,
@@ -955,6 +1008,7 @@ fn run() -> std::io::Result<()> {
                             if let Some(ref mut s) = store {
                                 s.append(
                                     turn_id,
+                                    conv_start,
                                     turn_transcript.as_deref().unwrap_or(""),
                                     turn_reply.trim(),
                                     &turn_strokes,
@@ -1183,6 +1237,49 @@ fn show_page(surf: &mut Surface, disp: &display::Display, font: &FontRef, nb: &n
     let lbl = page_label(nb, false);
     ui::draw_bar(surf, font, Some(&lbl));
     disp.full_refresh(surf.w, surf.h);
+}
+
+/// Re-render a saved conversation into the notebook: each turn as the question
+/// (bold heading) followed by the reply, flowing across pages. Fills `nb` with
+/// the pages and leaves the last page on screen. Returns the final content y.
+fn reopen_session(
+    surf: &mut Surface,
+    disp: &display::Display,
+    font: &FontRef,
+    mono: &FontRef,
+    nb: &mut notebook::Notebook,
+    turns: &[(String, String)],
+) -> i32 {
+    surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+    {
+        let lbl = page_label(nb, true);
+        ui::draw_bar(surf, font, Some(&lbl));
+    }
+    let max_w = SCREEN_W as i32 - 2 * MARGIN_X;
+    let bottom = SCREEN_H as i32 - 40;
+    let mut y = ui::CONTENT_TOP;
+    for (q, reply) in turns {
+        let q_blocks = markdown::parse(&format!("## {}", q.trim()));
+        let r_blocks = markdown::parse(reply.trim());
+        let mut lines = typeset::layout(&q_blocks, font, mono, reply_px(), MARGIN_X, max_w);
+        lines.extend(typeset::layout(&r_blocks, font, mono, reply_px(), MARGIN_X, max_w));
+        for tl in &lines {
+            y += tl.top_gap;
+            if y + tl.line.height as i32 > bottom {
+                let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+                nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
+                surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+                let lbl = page_label(nb, true);
+                ui::draw_bar(surf, font, Some(&lbl));
+                y = ui::CONTENT_TOP;
+            }
+            typeset::draw_line(surf, tl, y);
+            y += typeset::advance(&tl.line);
+        }
+        y += 34; // breathing room between turns
+    }
+    disp.full_refresh(surf.w, surf.h);
+    y
 }
 
 /// Render a full reply as typeset Markdown, flowing across pages. A line that

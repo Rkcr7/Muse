@@ -28,8 +28,17 @@ pub type Strokes = Vec<Vec<(i32, i32, i32)>>;
 pub struct Entry {
     /// Unix seconds when the page was committed. Also the strokes filename.
     pub id: u64,
+    /// The conversation (session) this turn belongs to — its start time. 0 for
+    /// legacy turns saved before sessions existed.
+    pub session: u64,
     pub transcript: String,
     pub reply: String,
+}
+
+/// A saved conversation for the Chats list.
+pub struct SessionInfo {
+    pub id: u64,
+    pub title: String,
 }
 
 pub struct MemoryStore {
@@ -67,17 +76,21 @@ impl MemoryStore {
     fn load(&mut self) {
         let Ok(text) = std::fs::read_to_string(self.index_path()) else { return };
         for line in text.lines() {
-            let mut cols = line.splitn(3, '\t');
-            let (Some(id), Some(t), Some(r)) = (cols.next(), cols.next(), cols.next()) else {
-                continue;
+            // New format: id \t session \t transcript \t reply
+            // Legacy format: id \t transcript \t reply  (session = 0)
+            let cols: Vec<&str> = line.splitn(4, '\t').collect();
+            let (id, session, t, r) = match cols.as_slice() {
+                [id, session, t, r] => (id, session.parse().unwrap_or(0), *t, *r),
+                [id, t, r] => (id, 0u64, *t, *r),
+                _ => continue,
             };
             let Ok(id) = id.parse() else { continue };
-            self.entries.push(Entry { id, transcript: unescape(t), reply: unescape(r) });
+            self.entries.push(Entry { id, session, transcript: unescape(t), reply: unescape(r) });
         }
     }
 
     /// Remember a finished turn. Strokes are decimated before writing.
-    pub fn append(&mut self, id: u64, transcript: &str, reply: &str, strokes: &Strokes) {
+    pub fn append(&mut self, id: u64, session: u64, transcript: &str, reply: &str, strokes: &Strokes) {
         let thin = decimate(strokes);
         let mut lines = String::new();
         for s in &thin {
@@ -94,8 +107,8 @@ impl MemoryStore {
         if let Err(e) = std::fs::write(self.strokes_path(id), lines) {
             eprintln!("muse: memory strokes not kept: {e}");
         }
-        let entry = Entry { id, transcript: transcript.to_string(), reply: reply.to_string() };
-        let line = format!("{id}\t{}\t{}\n", escape(&entry.transcript), escape(&entry.reply));
+        let entry = Entry { id, session, transcript: transcript.to_string(), reply: reply.to_string() };
+        let line = format!("{id}\t{session}\t{}\t{}\n", escape(&entry.transcript), escape(&entry.reply));
         let appended = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -121,7 +134,13 @@ impl MemoryStore {
         self.entries.drain(..drop_n);
         let mut out = String::new();
         for e in &self.entries {
-            out.push_str(&format!("{}\t{}\t{}\n", e.id, escape(&e.transcript), escape(&e.reply)));
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                e.id,
+                e.session,
+                escape(&e.transcript),
+                escape(&e.reply)
+            ));
         }
         if let Err(e) = std::fs::write(self.index_path(), out) {
             eprintln!("muse: memory prune failed: {e}");
@@ -182,6 +201,33 @@ impl MemoryStore {
         picked
             .into_iter()
             .rev()
+            .map(|e| (e.transcript.clone(), e.reply.clone()))
+            .collect()
+    }
+
+    /// Saved conversations, newest first, titled by their first question.
+    pub fn sessions(&self) -> Vec<SessionInfo> {
+        let mut out: Vec<SessionInfo> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for e in self.entries.iter().rev() {
+            if seen.insert(e.session) {
+                let title = self
+                    .entries
+                    .iter()
+                    .find(|x| x.session == e.session && !x.transcript.trim().is_empty())
+                    .map(|x| one_line(&x.transcript, 42))
+                    .unwrap_or_else(|| "(untitled)".to_string());
+                out.push(SessionInfo { id: e.session, title });
+            }
+        }
+        out
+    }
+
+    /// All (transcript, reply) turns of one conversation, oldest first.
+    pub fn session_turns(&self, session: u64) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .filter(|e| e.session == session && !e.transcript.trim().is_empty())
             .map(|e| (e.transcript.clone(), e.reply.clone()))
             .collect()
     }
@@ -326,7 +372,7 @@ mod tests {
     fn round_trip_and_reload() {
         let mut s = tmp_store("rt");
         let strokes: Strokes = vec![vec![(10, 20, 3), (14, 24, 3), (100, 120, 2)]];
-        s.append(1751856000, "hello\ttom\nnewline", "Hello. Who writes?", &strokes);
+        s.append(1751856000, 0, "hello\ttom\nnewline", "Hello. Who writes?", &strokes);
         let dir = s.dir.clone();
 
         let mut s2 = MemoryStore { dir, entries: Vec::new() };
@@ -354,7 +400,7 @@ mod tests {
     fn prune_forgets_oldest() {
         let mut s = tmp_store("prune");
         for i in 0..(MAX_MEMORIES + 5) as u64 {
-            s.append(i + 1, "t", "r", &vec![vec![(1, 1, 1)]]);
+            s.append(i + 1, 0, "t", "r", &vec![vec![(1, 1, 1)]]);
         }
         assert_eq!(s.entries.len(), MAX_MEMORIES);
         assert_eq!(s.entries[0].id, 6);
@@ -366,8 +412,8 @@ mod tests {
     #[test]
     fn catalog_is_numbered_newest_first() {
         let mut s = tmp_store("catalog");
-        s.append(1751856000, "about the garden", "…", &vec![vec![(1, 1, 1)]]);
-        s.append(1751942400, "about the rain", "…", &vec![vec![(1, 1, 1)]]);
+        s.append(1751856000, 0, "about the garden", "…", &vec![vec![(1, 1, 1)]]);
+        s.append(1751942400, 0, "about the rain", "…", &vec![vec![(1, 1, 1)]]);
         let (lines, ids) = s.catalog(10);
         assert_eq!(ids, vec![1751942400, 1751856000]);
         assert!(lines[0].starts_with("1. "));
@@ -388,7 +434,7 @@ mod tests {
         MemoryStore { dir: std::path::PathBuf::from("/tmp/muse-test"), entries }
     }
     fn e(id: u64, t: &str, r: &str) -> Entry {
-        Entry { id, transcript: t.into(), reply: r.into() }
+        Entry { id, session: 0, transcript: t.into(), reply: r.into() }
     }
 
     #[test]

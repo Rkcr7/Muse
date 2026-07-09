@@ -2,6 +2,8 @@
 //! page indicator, and tappable "New" and settings controls. Drawn on the
 //! takeover framebuffer; the writing/reply area lives below `BAR_H`.
 
+use crate::fb::SCREEN_H;
+use crate::memory::SessionInfo;
 use crate::script;
 use crate::surface::{Surface, BLACK, WHITE};
 use crate::typeset;
@@ -68,4 +70,43 @@ pub fn draw_bar(surf: &mut Surface, font: &FontRef, page_label: Option<&str>) ->
         new: (new_x0 - 18, new_r + 10),
         menu: (menu_x0 - 18, menu_r + 18),
     }
+}
+
+/// Draw the Chats drawer — a panel over the page listing saved conversations,
+/// newest first. Returns each row's (session id, y0, y1) for tap hit-testing.
+/// The caller snapshots the page first and restores it when the drawer closes.
+pub fn draw_drawer(surf: &mut Surface, font: &FontRef, sessions: &[SessionInfo]) -> Vec<(u64, i32, i32)> {
+    let w = surf.w as i32;
+    let sh = SCREEN_H as i32;
+    let panel_w = (w * 3 / 4).min(1160);
+    let top = BAR_H;
+    let hpanel = (sh - top) as usize;
+    // Panel background + a right border rule.
+    surf.fill_rect(0, top as usize, panel_w as usize, hpanel, WHITE);
+    surf.fill_rect((panel_w - 4) as usize, top as usize, 4, hpanel, BLACK);
+
+    // Heading + a hint.
+    let head = script::rasterize_line(font, "Chats", 52.0);
+    typeset::blit(surf, &head, 44, top + 16, BLACK, true);
+    let hint = script::rasterize_line(font, "tap a chat to open  ·  tap right to close", 26.0);
+    typeset::blit(surf, &hint, 46, top + 74, BLACK, false);
+    surf.fill_rect(44, (top + 108) as usize, (panel_w - 88) as usize, 2, BLACK);
+
+    let mut y = top + 124;
+    let row_h = 88;
+    let mut hits = Vec::new();
+    let max_rows = (((sh - y - 20) / row_h).max(1)) as usize;
+    for s in sessions.iter().take(max_rows) {
+        let title = if s.title.trim().is_empty() { "(untitled)".to_string() } else { s.title.clone() };
+        let t = script::rasterize_line(font, &title, 40.0);
+        typeset::blit(surf, &t, 56, y + 18, BLACK, false);
+        surf.fill_rect(44, (y + row_h - 1) as usize, (panel_w - 88) as usize, 1, BLACK);
+        hits.push((s.id, y, y + row_h));
+        y += row_h;
+    }
+    if sessions.is_empty() {
+        let empty = script::rasterize_line(font, "No past chats yet.", 38.0);
+        typeset::blit(surf, &empty, 56, y + 16, BLACK, false);
+    }
+    hits
 }
