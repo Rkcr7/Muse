@@ -41,7 +41,7 @@ pub struct TLine {
 /// The drawable content of a tile — a vector diagram or a data table.
 pub enum TileKind {
     Diagram(crate::diagram::Diagram),
-    Table(crate::diagram::Table),
+    Table(crate::diagram::TableLayout),
 }
 
 /// A parsed figure/table plus the box it renders into on the page.
@@ -215,17 +215,16 @@ pub fn layout(
                 });
             }
             Block::Table { src } => {
-                // A data grid: size a compact box from the content (each row a
-                // fixed height, width from the columns' longest cells) and center
-                // it, capping height so a big table stays on one page.
+                // A data grid: wrap cells at a fixed legible size and let rows
+                // grow to fit, so long cells stay readable. The laid-out table
+                // reports its own width/height; we just center it.
                 let table = crate::diagram::Table::parse(src);
                 if table.is_empty() {
                     continue;
                 }
-                let natural = (table.width_chars() as i32) * 22;
-                let w = natural.clamp(320, max_w);
-                let rowh = 84;
-                let h = (table.nrows() as i32 * rowh).min(MAX_TILE_H);
+                let fs = (base_px * 0.40).clamp(30.0, 52.0);
+                let lay = table.layout(max_w, fs);
+                let (w, h) = (lay.w, lay.h);
                 out.push(TLine {
                     line: script::rasterize_line(prose, " ", base_px),
                     x: left + (max_w - w).max(0) / 2,
@@ -234,7 +233,7 @@ pub fn layout(
                     heading: false,
                     color: t.text,
                     tokens: Vec::new(),
-                    tile: Some(Tile { kind: TileKind::Table(table), w, h }),
+                    tile: Some(Tile { kind: TileKind::Table(lay), w, h }),
                 });
             }
         }
@@ -263,7 +262,7 @@ pub fn draw_line(surf: &mut Surface, tl: &TLine, y: i32, prose: &FontRef) {
     if let Some(tile) = &tl.tile {
         match &tile.kind {
             TileKind::Diagram(d) => d.render(surf, prose, tl.x, y, tile.w, tile.h),
-            TileKind::Table(tb) => tb.render(surf, tl.x, y, tile.w, tile.h),
+            TileKind::Table(tb) => tb.render(surf, tl.x, y),
         }
         return;
     }

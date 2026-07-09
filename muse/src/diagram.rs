@@ -306,13 +306,45 @@ impl Diagram {
     }
 }
 
-/// A data table rendered as a real grid (from a ```table fenced block). Each
-/// input line is one row of `|`-separated cells; the first row is the header.
-/// Column widths adapt to the longest cell and text is drawn centered in the
-/// legible label font, shrinking per cell so it always fits.
+/// A data table (from a ```table fenced block). Each input line is one row of
+/// `|`-separated cells; the first row is the header. Cells keep their full text
+/// — nothing is shrunk to fit. At layout time the text is WRAPPED to the column
+/// width at a fixed legible size and rows GROW to hold however many lines that
+/// takes, so a cell with a paragraph stays just as readable as a one-word cell.
 pub struct Table {
     rows: Vec<Vec<String>>,
     ncols: usize,
+}
+
+/// Strip inline Markdown that would otherwise show as literal characters in a
+/// cell (`**bold**`, `` `code` ``, `[text](url)` → `text`).
+fn strip_md(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // [text](url) -> text
+        if chars[i] == '[' {
+            if let Some(rel) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let close = i + 1 + rel;
+                if close + 1 < chars.len() && chars[close + 1] == '(' {
+                    if let Some(prel) = chars[close + 2..].iter().position(|&c| c == ')') {
+                        out.extend(&chars[i + 1..close]);
+                        i = close + 2 + prel + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out.replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .replace('*', "")
+        .trim()
+        .to_string()
 }
 
 impl Table {
@@ -326,7 +358,7 @@ impl Table {
             let cells: Vec<String> = line
                 .trim_matches('|')
                 .split('|')
-                .map(|c| c.trim().to_string())
+                .map(|c| strip_md(c.trim()))
                 .collect();
             // Drop a Markdown separator row like |---|:--:|.
             if cells
@@ -344,91 +376,161 @@ impl Table {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty() || self.ncols == 0
     }
-    pub fn nrows(&self) -> usize {
-        self.rows.len()
-    }
 
-    /// Natural width in "character units" (sum of each column's longest cell),
-    /// so the caller can size a compact table instead of stretching it wide.
-    pub fn width_chars(&self) -> usize {
-        let mut chars = vec![3usize; self.ncols];
+    /// Lay the table out for an available width at a fixed legible font size:
+    /// choose column widths, wrap every cell, and size each row to its tallest
+    /// cell. The result carries its own final width/height (never shrinks text).
+    pub fn layout(&self, avail_w: i32, fs: f32) -> TableLayout {
+        let ncols = self.ncols.max(1);
+        let pad = (fs * 0.55) as i32;
+        // Ideal (single-line) width per column, capped so one long column can't
+        // hog the width — capped columns wrap instead.
+        let mut ideal = vec![(fs * 2.0) as i32; ncols];
         for r in &self.rows {
             for (i, c) in r.iter().enumerate() {
-                chars[i] = chars[i].max(c.chars().count());
+                ideal[i] = ideal[i].max(text_w(c, fs) + 2 * pad);
             }
         }
-        chars.iter().map(|c| c + 3).sum()
+        let cap = (avail_w as f32 * 0.48) as i32;
+        for w in ideal.iter_mut() {
+            *w = (*w).min(cap);
+        }
+        let total: i32 = ideal.iter().sum();
+        // If the natural table fits, use it (compact). Otherwise scale columns
+        // to the available width (cells then wrap into the narrower columns).
+        let cols: Vec<i32> = if total <= avail_w {
+            ideal
+        } else {
+            let scale = avail_w as f32 / total as f32;
+            let mut c: Vec<i32> = ideal
+                .iter()
+                .map(|w| ((*w as f32 * scale) as i32).max((fs * 3.0) as i32))
+                .collect();
+            let s: i32 = c.iter().sum();
+            if let Some(last) = c.last_mut() {
+                *last += avail_w - s;
+            }
+            c
+        };
+        let table_w: i32 = cols.iter().sum();
+        let line_h = (fs * 1.34) as i32;
+        let vpad = (fs * 0.5) as i32;
+        let mut wrapped: Vec<Vec<Vec<String>>> = Vec::new();
+        let mut rowh: Vec<i32> = Vec::new();
+        for r in &self.rows {
+            let mut cells = Vec::with_capacity(ncols);
+            let mut maxlines = 1;
+            for i in 0..ncols {
+                let s = r.get(i).map(String::as_str).unwrap_or("");
+                let inner = (cols[i] - 2 * pad).max(10);
+                let lines = wrap_text(s, fs, inner);
+                maxlines = maxlines.max(lines.len());
+                cells.push(lines);
+            }
+            wrapped.push(cells);
+            rowh.push(maxlines as i32 * line_h + 2 * vpad);
+        }
+        let h: i32 = rowh.iter().sum();
+        TableLayout { cols, rows: wrapped, rowh, w: table_w, h, fs, line_h }
     }
+}
 
-    pub fn render(&self, surf: &mut Surface, x0: i32, y0: i32, w: i32, h: i32) {
-        if self.is_empty() {
+/// A table laid out to concrete geometry — column widths, per-cell wrapped
+/// lines, and row heights — ready to draw. Produced by [`Table::layout`].
+pub struct TableLayout {
+    cols: Vec<i32>,
+    rows: Vec<Vec<Vec<String>>>,
+    rowh: Vec<i32>,
+    pub w: i32,
+    pub h: i32,
+    fs: f32,
+    line_h: i32,
+}
+
+impl TableLayout {
+    pub fn render(&self, surf: &mut Surface, x0: i32, y0: i32) {
+        if self.rows.is_empty() {
             return;
         }
         let t = theme::theme();
-        let (nrows, ncols) = (self.rows.len(), self.ncols);
-        // Column widths proportional to the longest cell in each column.
-        let mut chars = vec![1usize; ncols];
-        for r in &self.rows {
-            for (i, c) in r.iter().enumerate() {
-                chars[i] = chars[i].max(c.chars().count().max(1));
-            }
-        }
-        let total: usize = chars.iter().sum();
-        let mut colw = vec![0i32; ncols];
-        let mut acc = 0i32;
-        for i in 0..ncols {
-            colw[i] = if i == ncols - 1 {
-                w - acc
-            } else {
-                (w as f32 * chars[i] as f32 / total as f32).round() as i32
-            };
-            acc += colw[i];
-        }
-        let rowh = h / nrows.max(1) as i32;
         let grid = if t.colors_on { rgb565(120, 120, 120) } else { t.text };
-        // Shaded header row.
-        if t.colors_on && rowh > 0 {
+        // Shaded header row (colors on).
+        if t.colors_on {
             surf.fill_rect(
                 x0.max(0) as usize,
                 y0.max(0) as usize,
-                w.max(0) as usize,
-                rowh as usize,
+                self.w.max(0) as usize,
+                self.rowh[0].max(0) as usize,
                 rgb565(226, 231, 240),
             );
         }
-        // Grid lines.
+        // Horizontal rules.
         let mut ly = y0;
-        for _ in 0..=nrows {
-            surf.brush_line(x0, ly, x0 + w, ly, 2, grid);
-            ly += rowh;
+        surf.brush_line(x0, ly, x0 + self.w, ly, 2, grid);
+        for &rh in &self.rowh {
+            ly += rh;
+            surf.brush_line(x0, ly, x0 + self.w, ly, 2, grid);
         }
+        // Vertical rules.
         let mut lx = x0;
-        for i in 0..=ncols {
-            surf.brush_line(lx, y0, lx, y0 + rowh * nrows as i32, 2, grid);
-            if i < ncols {
-                lx += colw[i];
-            }
+        surf.brush_line(lx, y0, lx, y0 + self.h, 2, grid);
+        for &cw in &self.cols {
+            lx += cw;
+            surf.brush_line(lx, y0, lx, y0 + self.h, 2, grid);
         }
-        // Cell text — fit the font to each cell's column width.
-        let base = (rowh as f32 * 0.42).clamp(15.0, 44.0);
+        // Cell text: solid, emboldened (dark on e-ink), wrapped lines centered.
+        let mut ry = y0;
         for (ri, row) in self.rows.iter().enumerate() {
-            let mut cxo = x0;
-            for ci in 0..ncols {
-                let cw = colw[ci];
-                if let Some(s) = row.get(ci) {
-                    if !s.is_empty() {
-                        let maxw = (cw - 16).max(8) as f32;
-                        let fit = (maxw / (s.chars().count() as f32 * 0.58))
-                            .min(base)
-                            .max(11.0);
-                        let col = if ri == 0 || !t.colors_on { t.text } else { BLACK };
-                        draw_text(surf, cxo + cw / 2, y0 + rowh * ri as i32 + rowh / 2, fit, s, col);
+            let rh = self.rowh[ri];
+            let mut cx = x0;
+            for (ci, lines) in row.iter().enumerate() {
+                let cw = self.cols[ci];
+                let block = lines.len() as i32 * self.line_h;
+                let mut ty = ry + (rh - block) / 2 + self.line_h / 2;
+                for ln in lines {
+                    if !ln.is_empty() {
+                        draw_text_ex(surf, cx + cw / 2, ty, self.fs, ln, t.text, true);
                     }
+                    ty += self.line_h;
                 }
-                cxo += cw;
+                cx += cw;
             }
+            ry += rh;
         }
     }
+}
+
+/// Pixel width of a string in the label font at size `fs` (for wrapping).
+fn text_w(s: &str, fs: f32) -> i32 {
+    script::rasterize_line(label_font(), s, fs).width as i32
+}
+
+/// Greedy word-wrap `s` to `maxw` pixels; a single over-long word gets its own
+/// (slightly overflowing) line rather than being dropped.
+fn wrap_text(s: &str, fs: f32, maxw: i32) -> Vec<String> {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    if words.is_empty() {
+        return vec![String::new()];
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for w in words {
+        let cand = if cur.is_empty() {
+            w.to_string()
+        } else {
+            format!("{cur} {w}")
+        };
+        if cur.is_empty() || text_w(&cand, fs) <= maxw {
+            cur = cand;
+        } else {
+            lines.push(std::mem::take(&mut cur));
+            cur = w.to_string();
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
 }
 
 fn draw_poly(surf: &mut Surface, p: &[(i32, i32)], closed: bool, wid: i32, col: u16) {
@@ -551,13 +653,19 @@ fn arrowhead(surf: &mut Surface, x1: i32, y1: i32, x2: i32, y2: i32, wid: i32, c
 
 /// Draw a label centered on (cx, cy) in the legible label font.
 pub(crate) fn draw_text(surf: &mut Surface, cx: i32, cy: i32, size: f32, s: &str, col: u16) {
+    draw_text_ex(surf, cx, cy, size, s, col, false);
+}
+
+/// Centered label with an optional emboldened (darker) weight — used for table
+/// cells so text stays solid and readable on the e-ink panel.
+fn draw_text_ex(surf: &mut Surface, cx: i32, cy: i32, size: f32, s: &str, col: u16, bold: bool) {
     if s.is_empty() {
         return;
     }
     let line = script::rasterize_line(label_font(), s, size);
     let x = cx - line.width as i32 / 2;
     let y = cy - line.height as i32 / 2;
-    crate::typeset::blit(surf, &line, x, y, col, false);
+    crate::typeset::blit(surf, &line, x, y, col, bold);
 }
 
 /// Render a draw block to a color PNG on disk — off-device testing of the DSL
