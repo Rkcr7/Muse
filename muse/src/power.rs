@@ -42,7 +42,15 @@ impl PowerButton {
         let mut buf = [0u8; 24 * 16];
         loop {
             let n = unsafe { libc::read(self.fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if n <= 0 {
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted {
+                    break; // no more data for now
+                }
+                eprintln!("muse: warning: power button read error: {e}");
+                break;
+            }
+            if n == 0 {
                 break;
             }
             for chunk in buf[..n as usize].chunks_exact(24) {
@@ -88,10 +96,21 @@ pub fn wifi_heal() {
         wpa_cli -i wlan0 reassociate >/dev/null 2>&1; \
         sleep 3; \
         done";
-    let _ = std::process::Command::new("sh")
+    match std::process::Command::new("sh")
         .arg("-c")
         .arg(script)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        Ok(mut child) => {
+            // Drop alone doesn't reap on Unix, so the finished `sh` would linger
+            // as a <defunct> zombie after every resume. Wait on a detached
+            // thread to reap it while keeping wifi_heal() non-blocking.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => eprintln!("muse: warning: wifi_heal spawn failed: {e}"),
+    }
 }

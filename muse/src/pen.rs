@@ -19,6 +19,8 @@ const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const SYN_REPORT: u16 = 0;
+/// SYN_DROPPED (an EV_SYN code): the kernel dropped events on buffer overflow.
+const SYN_DROPPED: u16 = 3;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const ABS_PRESSURE: u16 = 24;
@@ -27,6 +29,9 @@ const BTN_TOOL_RUBBER: u16 = 321;
 const BTN_TOUCH: u16 = 330;
 
 const EVIOCGRAB: libc::c_ulong = 0x40044590;
+// EVIOCGABS(code) = _IOR('E', 0x40 + code, sizeof(input_absinfo)=24).
+const EVIOCGABS_X: libc::c_ulong = 0x8018_4540; // 0x40 + 0x00 (ABS_X)
+const EVIOCGABS_Y: libc::c_ulong = 0x8018_4541; // 0x40 + 0x01 (ABS_Y)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -47,6 +52,9 @@ pub struct PenSample {
 
 pub struct PenDevice {
     fd: RawFd,
+    // Digitizer axis maxima, queried at open() (fall back to DIGI_MAX_*).
+    x_max: i32,
+    y_max: i32,
     // Accumulated state between SYN_REPORTs.
     raw_x: i32,
     raw_y: i32,
@@ -54,6 +62,17 @@ pub struct PenDevice {
     tool: Tool,
     touching: bool,
     dirty: bool,
+}
+
+/// Read the maximum value of an ABS axis via EVIOCGABS (input_absinfo.maximum).
+fn abs_max(fd: RawFd, code: libc::c_ulong, fallback: i32) -> i32 {
+    let mut info = [0i32; 6]; // value, min, max, fuzz, flat, resolution
+    let r = unsafe { libc::ioctl(fd, code, info.as_mut_ptr()) };
+    if r >= 0 && info[2] > 0 {
+        info[2]
+    } else {
+        fallback
+    }
 }
 
 impl PenDevice {
@@ -72,6 +91,8 @@ impl PenDevice {
         eprintln!("muse: pen device {path} opened (grabbed: {})", grab == 0);
         Ok(Self {
             fd,
+            x_max: abs_max(fd, EVIOCGABS_X, DIGI_MAX_X),
+            y_max: abs_max(fd, EVIOCGABS_Y, DIGI_MAX_Y),
             raw_x: 0,
             raw_y: 0,
             pressure: 0,
@@ -93,7 +114,15 @@ impl PenDevice {
         let mut buf = [0u8; 24 * 64];
         loop {
             let n = unsafe { libc::read(self.fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if n <= 0 {
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted {
+                    break; // no more data for now
+                }
+                eprintln!("muse: warning: pen read error: {e}");
+                break;
+            }
+            if n == 0 {
                 break;
             }
             for chunk in buf[..n as usize].chunks_exact(24) {
@@ -123,12 +152,24 @@ impl PenDevice {
                         self.touching = value == 1;
                         self.dirty = true;
                     }
+                    (EV_SYN, SYN_DROPPED) => {
+                        // Buffer overflow: a BTN_TOUCH-up may have been dropped,
+                        // which would leave `touching` stuck and ink phantom
+                        // strokes on later hover samples. Drop the accumulation.
+                        self.touching = false;
+                        self.dirty = false;
+                        self.pressure = 0;
+                    }
                     (EV_SYN, SYN_REPORT) => {
                         if self.dirty {
                             self.dirty = false;
+                            // Clamp: an out-of-range digitizer value must not map
+                            // to coordinates off the drawing surface.
                             out.push(PenSample {
-                                x: self.raw_x * (SCREEN_W as i32 - 1) / DIGI_MAX_X,
-                                y: self.raw_y * (SCREEN_H as i32 - 1) / DIGI_MAX_Y,
+                                x: (self.raw_x * (SCREEN_W as i32 - 1) / self.x_max.max(1))
+                                    .clamp(0, SCREEN_W as i32 - 1),
+                                y: (self.raw_y * (SCREEN_H as i32 - 1) / self.y_max.max(1))
+                                    .clamp(0, SCREEN_H as i32 - 1),
                                 pressure: self.pressure,
                                 tool: self.tool,
                                 touching: self.touching,

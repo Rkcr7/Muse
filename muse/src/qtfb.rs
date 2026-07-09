@@ -135,7 +135,11 @@ impl QtfbClient {
         }
 
         if shm_size < width * height * bpp {
-            unsafe { libc::close(fd) };
+            // `ptr` is already mapped here — unmap it before bailing.
+            unsafe {
+                libc::munmap(ptr, shm_size);
+                libc::close(fd);
+            }
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("shm too small: {} < {}", shm_size, width * height * bpp),
@@ -256,6 +260,9 @@ impl Drop for QtfbClient {
 }
 
 fn send_all(fd: RawFd, buf: &[u8]) -> io::Result<()> {
+    // Bound the WouldBlock retry loop: a stalled server must not hang the main
+    // loop forever. Past the budget we drop this update rather than block.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
     loop {
         let n = unsafe { libc::send(fd, buf.as_ptr() as *const libc::c_void, buf.len(), 0) };
         if n == buf.len() as isize {
@@ -269,6 +276,12 @@ fn send_all(fd: RawFd, buf: &[u8]) -> io::Result<()> {
             // Non-blocking socket: retry sends briefly rather than dropping a
             // protocol message (updates are small and the server drains fast).
             if e.kind() == io::ErrorKind::WouldBlock {
+                if std::time::Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "send budget exceeded; dropping update",
+                    ));
+                }
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 continue;
             }
