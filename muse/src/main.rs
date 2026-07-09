@@ -1554,18 +1554,23 @@ fn show_page(surf: &mut Surface, disp: &display::Display, font: &FontRef, nb: &n
 /// it out as a color PNG. Overflow is clipped to a single page — this is a
 /// visual smoke test of layout + diagram tiles, not the paging logic.
 fn render_markdown_png(md: &str, prose: &FontRef, mono: &FontRef, path: &str) -> std::io::Result<()> {
-    let (w, h) = (SCREEN_W, SCREEN_H);
+    let w = SCREEN_W;
+    let max_w = SCREEN_W as i32 - 2 * MARGIN_X;
+    let lines = typeset::layout(&markdown::parse(md.trim()), prose, mono, reply_px(), MARGIN_X, max_w);
+    // Size the canvas to the WHOLE reply (the device paginates; here we render
+    // one tall image) so multi-figure/table replies show every visual — never
+    // clipped to a single page, which would hide a second diagram or table.
+    let mut total = ui::CONTENT_TOP;
+    for tl in &lines {
+        total += tl.top_gap + tl.step();
+    }
+    let h = ((total + 80).max(SCREEN_H as i32) as usize).min(20000);
     let mut buf = vec![0xFFu8; w * h * 4]; // white RGB32 (B,G,R,0xFF)
     let ptr = buf.as_mut_ptr();
     let mut surf = surface::Surface::new(ptr, buf.len(), w, h, w * 4, surface::PixFmt::Rgb32);
-    let max_w = SCREEN_W as i32 - 2 * MARGIN_X;
-    let lines = typeset::layout(&markdown::parse(md.trim()), prose, mono, reply_px(), MARGIN_X, max_w);
     let mut y = ui::CONTENT_TOP;
     for tl in &lines {
         y += tl.top_gap;
-        if y + tl.height() > SCREEN_H as i32 - PAGE_FULL_MARGIN {
-            break; // single page for the test — stop at the first overflow
-        }
         typeset::draw_line(&mut surf, tl, y, prose);
         y += tl.step();
     }
