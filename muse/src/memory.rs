@@ -87,6 +87,29 @@ impl MemoryStore {
             let Ok(id) = id.parse() else { continue };
             self.entries.push(Entry { id, session, transcript: unescape(t), reply: unescape(r) });
         }
+        self.gc_orphan_strokes();
+    }
+
+    /// Sweep away orphaned stroke files: any `<digits>.strokes` in the memory
+    /// dir whose id no longer appears in `entries` (e.g. a page lost to index
+    /// corruption would otherwise leak its stroke file forever). Deliberately
+    /// narrow: only files matching the exact `<digits>.strokes` pattern are
+    /// touched, never anything else in the directory.
+    fn gc_orphan_strokes(&self) {
+        let ids: std::collections::HashSet<u64> = self.entries.iter().map(|e| e.id).collect();
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(stem) = name.strip_suffix(".strokes") else { continue };
+            if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(id) = stem.parse::<u64>() else { continue };
+            if !ids.contains(&id) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// Remember a finished turn. Strokes are decimated before writing.
@@ -104,21 +127,25 @@ impl MemoryStore {
             }
             lines.push('\n');
         }
+        // Write the strokes first, then commit the index — and if the commit
+        // fails, remove the just-written strokes so it can't linger as an
+        // orphan.
         if let Err(e) = std::fs::write(self.strokes_path(id), lines) {
             eprintln!("muse: memory strokes not kept: {e}");
         }
         let entry = Entry { id, session, transcript: transcript.to_string(), reply: reply.to_string() };
-        let line = format!("{id}\t{session}\t{}\t{}\n", escape(&entry.transcript), escape(&entry.reply));
-        let appended = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.index_path())
-            .and_then(|mut f| f.write_all(line.as_bytes()));
-        if let Err(e) = appended {
+        self.entries.push(entry);
+        // Grow the index by rewriting it atomically (tmp + rename) from the
+        // in-memory entries, which stay authoritative. A raw append could leave
+        // a half-written final line with no trailing '\n', so the next append
+        // would concatenate and load()'s splitn(4,'\t') would mis-parse it; an
+        // atomic rewrite can't. O(n) per append is fine at this scale.
+        if let Err(e) = self.rewrite_index() {
             eprintln!("muse: memory not kept: {e}");
+            self.entries.pop();
+            let _ = std::fs::remove_file(self.strokes_path(id));
             return;
         }
-        self.entries.push(entry);
         self.prune();
     }
 
@@ -132,6 +159,55 @@ impl MemoryStore {
             let _ = std::fs::remove_file(self.strokes_path(e.id));
         }
         self.entries.drain(..drop_n);
+        if let Err(e) = self.rewrite_index() {
+            eprintln!("muse: memory rewrite failed: {e}");
+        }
+    }
+
+    /// Forget an entire conversation: drop all its turns (and their stroke
+    /// files) and rewrite the index. Returns how many turns were removed.
+    pub fn delete_session(&mut self, session: u64) -> usize {
+        let mut removed_ids = Vec::new();
+        self.entries.retain(|e| {
+            if e.session == session {
+                removed_ids.push(e.id);
+                false
+            } else {
+                true
+            }
+        });
+        for id in &removed_ids {
+            let _ = std::fs::remove_file(self.strokes_path(*id));
+        }
+        if !removed_ids.is_empty() {
+            if let Err(e) = self.rewrite_index() {
+                eprintln!("muse: memory rewrite failed: {e}");
+            }
+        }
+        removed_ids.len()
+    }
+
+    /// Forget a single turn by id (undo of the last exchange): drop its entry
+    /// and stroke file, rewrite the index. Returns true if an entry was removed.
+    pub fn delete_entry(&mut self, id: u64) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.id != id);
+        if self.entries.len() == before {
+            return false;
+        }
+        let _ = std::fs::remove_file(self.strokes_path(id));
+        if let Err(e) = self.rewrite_index() {
+            eprintln!("muse: memory rewrite failed: {e}");
+        }
+        true
+    }
+
+    /// Rewrite index.tsv from the in-memory entries (after an append, delete or
+    /// prune). Written atomically: stream into a sibling temp file, flush and
+    /// fsync it, then rename it over index.tsv (atomic on one filesystem). A
+    /// crash or power-loss mid-write can therefore never leave a truncated or
+    /// empty index that would lose the entire diary on the next load().
+    fn rewrite_index(&self) -> std::io::Result<()> {
         let mut out = String::new();
         for e in &self.entries {
             out.push_str(&format!(
@@ -142,9 +218,14 @@ impl MemoryStore {
                 escape(&e.reply)
             ));
         }
-        if let Err(e) = std::fs::write(self.index_path(), out) {
-            eprintln!("muse: memory prune failed: {e}");
+        let tmp = self.dir.join("index.tsv.tmp");
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(out.as_bytes())?;
+            f.flush()?;
+            f.sync_all()?;
         }
+        std::fs::rename(&tmp, self.index_path())
     }
 
     /// Load the pen strokes of one remembered page.
@@ -283,7 +364,7 @@ fn decimate(strokes: &Strokes) -> Strokes {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n")
+    s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r")
 }
 
 fn unescape(s: &str) -> String {
@@ -297,6 +378,7 @@ fn unescape(s: &str) -> String {
         match chars.next() {
             Some('t') => out.push('\t'),
             Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
             Some('\\') => out.push('\\'),
             Some(other) => out.push(other),
             None => {}
@@ -372,13 +454,13 @@ mod tests {
     fn round_trip_and_reload() {
         let mut s = tmp_store("rt");
         let strokes: Strokes = vec![vec![(10, 20, 3), (14, 24, 3), (100, 120, 2)]];
-        s.append(1751856000, 0, "hello\ttom\nnewline", "Hello. Who writes?", &strokes);
+        s.append(1751856000, 0, "hello\ttom\nnew\rline", "Hello. Who writes?", &strokes);
         let dir = s.dir.clone();
 
         let mut s2 = MemoryStore { dir, entries: Vec::new() };
         s2.load();
         assert_eq!(s2.entries.len(), 1);
-        assert_eq!(s2.entries[0].transcript, "hello\ttom\nnewline");
+        assert_eq!(s2.entries[0].transcript, "hello\ttom\nnew\rline");
         assert_eq!(s2.entries[0].reply, "Hello. Who writes?");
         let back = s2.strokes(1751856000).unwrap();
         assert_eq!(back.len(), 1);
