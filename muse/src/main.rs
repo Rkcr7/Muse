@@ -431,6 +431,18 @@ fn run() -> std::io::Result<()> {
                             surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
                             disp.full_refresh(surf.w, surf.h);
                         }
+                    } else if idle && live_bottom > ui::CONTENT_TOP + 40 {
+                        // On the live page with content: swipe forward opens a
+                        // FRESH blank page to write on (same conversation). The
+                        // current page is saved so you can swipe back to it.
+                        let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+                        nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
+                        surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+                        ui::draw_bar(&mut surf, &font, None);
+                        disp.full_refresh(surf.w, surf.h);
+                        nb.go_to_last();
+                        live_bottom = ui::CONTENT_TOP;
+                        fresh_page_pending = false;
                     }
                 }
                 touch::Gesture::None => {}
