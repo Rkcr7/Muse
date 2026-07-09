@@ -38,9 +38,15 @@ pub struct TLine {
     pub tile: Option<Tile>,
 }
 
-/// A parsed vector diagram plus the box it renders into on the page.
+/// The drawable content of a tile — a vector diagram or a data table.
+pub enum TileKind {
+    Diagram(crate::diagram::Diagram),
+    Table(crate::diagram::Table),
+}
+
+/// A parsed figure/table plus the box it renders into on the page.
 pub struct Tile {
-    pub diagram: crate::diagram::Diagram,
+    pub kind: TileKind,
     pub w: i32,
     pub h: i32,
 }
@@ -205,7 +211,30 @@ pub fn layout(
                     heading: false,
                     color: t.text,
                     tokens: Vec::new(),
-                    tile: Some(Tile { diagram: d, w, h }),
+                    tile: Some(Tile { kind: TileKind::Diagram(d), w, h }),
+                });
+            }
+            Block::Table { src } => {
+                // A data grid: size a compact box from the content (each row a
+                // fixed height, width from the columns' longest cells) and center
+                // it, capping height so a big table stays on one page.
+                let table = crate::diagram::Table::parse(src);
+                if table.is_empty() {
+                    continue;
+                }
+                let natural = (table.width_chars() as i32) * 22;
+                let w = natural.clamp(320, max_w);
+                let rowh = 84;
+                let h = (table.nrows() as i32 * rowh).min(MAX_TILE_H);
+                out.push(TLine {
+                    line: script::rasterize_line(prose, " ", base_px),
+                    x: left + (max_w - w).max(0) / 2,
+                    top_gap: DIAGRAM_TOP_GAP,
+                    code: false,
+                    heading: false,
+                    color: t.text,
+                    tokens: Vec::new(),
+                    tile: Some(Tile { kind: TileKind::Table(table), w, h }),
                 });
             }
         }
@@ -232,7 +261,10 @@ pub fn advance(line: &Line) -> i32 {
 /// headings are always bold; body prose and code obey the two weight toggles.
 pub fn draw_line(surf: &mut Surface, tl: &TLine, y: i32, prose: &FontRef) {
     if let Some(tile) = &tl.tile {
-        tile.diagram.render(surf, prose, tl.x, y, tile.w, tile.h);
+        match &tile.kind {
+            TileKind::Diagram(d) => d.render(surf, prose, tl.x, y, tile.w, tile.h),
+            TileKind::Table(tb) => tb.render(surf, tl.x, y, tile.w, tile.h),
+        }
         return;
     }
     let t = theme::theme();

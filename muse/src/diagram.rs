@@ -54,20 +54,71 @@ pub struct Diagram {
     cmds: Vec<Cmd>,
 }
 
+/// Pack 8-bit RGB into the panel's RGB565 word.
+const fn rgb565(r: u8, g: u8, b: u8) -> u16 {
+    (((r as u16) & 0xF8) << 8) | (((g as u16) & 0xFC) << 3) | ((b as u16) >> 3)
+}
+
+/// Parse `#rgb` or `#rrggbb` into RGB565 (so the model can name any color).
+fn hex565(s: &str) -> Option<u16> {
+    let h = s.strip_prefix('#')?;
+    let b = h.as_bytes();
+    let (r, g, b) = match h.len() {
+        3 => {
+            let d = |c: u8| (c as char).to_digit(16).map(|x| (x as u8) * 17);
+            (d(b[0])?, d(b[1])?, d(b[2])?)
+        }
+        6 => (
+            u8::from_str_radix(&h[0..2], 16).ok()?,
+            u8::from_str_radix(&h[2..4], 16).ok()?,
+            u8::from_str_radix(&h[4..6], 16).ok()?,
+        ),
+        _ => return None,
+    };
+    Some(rgb565(r, g, b))
+}
+
 fn color_of(name: &str) -> Option<u16> {
-    Some(match name.to_ascii_lowercase().as_str() {
+    let n = name.trim().to_ascii_lowercase();
+    if n.starts_with('#') {
+        return hex565(&n);
+    }
+    Some(match n.as_str() {
         "black" => BLACK,
+        "white" => rgb565(255, 255, 255),
         "blue" => BLUE,
+        "navy" | "darkblue" => rgb565(20, 40, 130),
+        "skyblue" | "lightblue" => rgb565(120, 180, 235),
         "red" => RED,
+        "crimson" | "maroon" => CRIMSON,
         "green" => GREEN,
-        "teal" | "cyan" => TEAL,
+        "darkgreen" | "forest" => rgb565(0, 110, 45),
+        "lime" => rgb565(130, 210, 40),
+        "teal" => rgb565(0, 150, 160),
+        "cyan" => rgb565(0, 200, 210),
         "violet" | "purple" | "indigo" => INDIGO,
+        "magenta" => PURPLE,
+        "pink" => rgb565(255, 120, 175),
         "orange" | "amber" => ORANGE,
+        "yellow" => rgb565(245, 205, 0),
+        "gold" => rgb565(235, 175, 0),
+        "brown" => rgb565(140, 80, 25),
+        "tan" | "beige" => rgb565(210, 180, 140),
         "gray" | "grey" => FADED,
-        "magenta" | "pink" => PURPLE,
-        "crimson" => CRIMSON,
+        "lightgray" | "lightgrey" | "silver" => rgb565(200, 200, 200),
+        "darkgray" | "darkgrey" => rgb565(90, 90, 90),
         _ => return None,
     })
+}
+
+const LABEL_TTF: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Regular.ttf");
+
+/// The diagram/table label font — a high-legibility sans (clear minus sign and
+/// degree glyph, unambiguous O/0/C) that reads far better at small sizes than
+/// the cursive reply font. Built once, on first use.
+fn label_font() -> &'static FontRef<'static> {
+    static F: std::sync::OnceLock<FontRef<'static>> = std::sync::OnceLock::new();
+    F.get_or_init(|| FontRef::try_from_slice(LABEL_TTF).expect("label font"))
 }
 
 fn nums(parts: &[&str]) -> Vec<f32> {
@@ -200,7 +251,7 @@ impl Diagram {
     /// Render into the page box (x0, y0, w, h). The drawn content (not the raw
     /// canvas) is uniform-scaled to fit and centered, so circles stay round and
     /// no dead canvas margin bloats the figure.
-    pub fn render(&self, surf: &mut Surface, prose: &FontRef, x0: i32, y0: i32, w: i32, h: i32) {
+    pub fn render(&self, surf: &mut Surface, _prose: &FontRef, x0: i32, y0: i32, w: i32, h: i32) {
         let t = theme::theme();
         let (bx0, by0, bx1, by1) = self.bounds();
         let (bw, bh) = (bx1 - bx0, by1 - by0);
@@ -249,7 +300,132 @@ impl Diagram {
                 ),
                 Cmd::Arc(cx, cy, r, a0, a1) => draw_arc(surf, px(*cx), py(*cy), rs(*r), *a0, *a1, wid, col),
                 Cmd::Dot(x, y) => surf.stamp(px(*x), py(*y), (wid + 1).max(3), col),
-                Cmd::Text(x, y, s) => draw_text(surf, prose, px(*x), py(*y), (13.0 * sc).max(18.0), s, col),
+                Cmd::Text(x, y, s) => draw_text(surf, px(*x), py(*y), (13.0 * sc).max(18.0), s, col),
+            }
+        }
+    }
+}
+
+/// A data table rendered as a real grid (from a ```table fenced block). Each
+/// input line is one row of `|`-separated cells; the first row is the header.
+/// Column widths adapt to the longest cell and text is drawn centered in the
+/// legible label font, shrinking per cell so it always fits.
+pub struct Table {
+    rows: Vec<Vec<String>>,
+    ncols: usize,
+}
+
+impl Table {
+    pub fn parse(lines: &[String]) -> Self {
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for raw in lines {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let cells: Vec<String> = line
+                .trim_matches('|')
+                .split('|')
+                .map(|c| c.trim().to_string())
+                .collect();
+            // Drop a Markdown separator row like |---|:--:|.
+            if cells
+                .iter()
+                .all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')))
+            {
+                continue;
+            }
+            rows.push(cells);
+        }
+        let ncols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        Table { rows, ncols }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() || self.ncols == 0
+    }
+    pub fn nrows(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Natural width in "character units" (sum of each column's longest cell),
+    /// so the caller can size a compact table instead of stretching it wide.
+    pub fn width_chars(&self) -> usize {
+        let mut chars = vec![3usize; self.ncols];
+        for r in &self.rows {
+            for (i, c) in r.iter().enumerate() {
+                chars[i] = chars[i].max(c.chars().count());
+            }
+        }
+        chars.iter().map(|c| c + 3).sum()
+    }
+
+    pub fn render(&self, surf: &mut Surface, x0: i32, y0: i32, w: i32, h: i32) {
+        if self.is_empty() {
+            return;
+        }
+        let t = theme::theme();
+        let (nrows, ncols) = (self.rows.len(), self.ncols);
+        // Column widths proportional to the longest cell in each column.
+        let mut chars = vec![1usize; ncols];
+        for r in &self.rows {
+            for (i, c) in r.iter().enumerate() {
+                chars[i] = chars[i].max(c.chars().count().max(1));
+            }
+        }
+        let total: usize = chars.iter().sum();
+        let mut colw = vec![0i32; ncols];
+        let mut acc = 0i32;
+        for i in 0..ncols {
+            colw[i] = if i == ncols - 1 {
+                w - acc
+            } else {
+                (w as f32 * chars[i] as f32 / total as f32).round() as i32
+            };
+            acc += colw[i];
+        }
+        let rowh = h / nrows.max(1) as i32;
+        let grid = if t.colors_on { rgb565(120, 120, 120) } else { t.text };
+        // Shaded header row.
+        if t.colors_on && rowh > 0 {
+            surf.fill_rect(
+                x0.max(0) as usize,
+                y0.max(0) as usize,
+                w.max(0) as usize,
+                rowh as usize,
+                rgb565(226, 231, 240),
+            );
+        }
+        // Grid lines.
+        let mut ly = y0;
+        for _ in 0..=nrows {
+            surf.brush_line(x0, ly, x0 + w, ly, 2, grid);
+            ly += rowh;
+        }
+        let mut lx = x0;
+        for i in 0..=ncols {
+            surf.brush_line(lx, y0, lx, y0 + rowh * nrows as i32, 2, grid);
+            if i < ncols {
+                lx += colw[i];
+            }
+        }
+        // Cell text — fit the font to each cell's column width.
+        let base = (rowh as f32 * 0.42).clamp(15.0, 44.0);
+        for (ri, row) in self.rows.iter().enumerate() {
+            let mut cxo = x0;
+            for ci in 0..ncols {
+                let cw = colw[ci];
+                if let Some(s) = row.get(ci) {
+                    if !s.is_empty() {
+                        let maxw = (cw - 16).max(8) as f32;
+                        let fit = (maxw / (s.chars().count() as f32 * 0.58))
+                            .min(base)
+                            .max(11.0);
+                        let col = if ri == 0 || !t.colors_on { t.text } else { BLACK };
+                        draw_text(surf, cxo + cw / 2, y0 + rowh * ri as i32 + rowh / 2, fit, s, col);
+                    }
+                }
+                cxo += cw;
             }
         }
     }
@@ -301,7 +477,7 @@ fn fill_poly(surf: &mut Surface, p: &[(i32, i32)], col: u16) {
 }
 
 fn draw_curve(surf: &mut Surface, p: &[(i32, i32)], wid: i32, col: u16) {
-    let n = 28;
+    let n = 44;
     let mut prev = (p[0].0 as f32, p[0].1 as f32);
     let f = |c: (i32, i32)| (c.0 as f32, c.1 as f32);
     for i in 1..=n {
@@ -373,11 +549,12 @@ fn arrowhead(surf: &mut Surface, x1: i32, y1: i32, x2: i32, y2: i32, wid: i32, c
     }
 }
 
-fn draw_text(surf: &mut Surface, prose: &FontRef, cx: i32, cy: i32, size: f32, s: &str, col: u16) {
+/// Draw a label centered on (cx, cy) in the legible label font.
+pub(crate) fn draw_text(surf: &mut Surface, cx: i32, cy: i32, size: f32, s: &str, col: u16) {
     if s.is_empty() {
         return;
     }
-    let line = script::rasterize_line(prose, s, size);
+    let line = script::rasterize_line(label_font(), s, size);
     let x = cx - line.width as i32 / 2;
     let y = cy - line.height as i32 / 2;
     crate::typeset::blit(surf, &line, x, y, col, false);

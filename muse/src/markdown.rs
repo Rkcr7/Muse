@@ -32,6 +32,8 @@ pub enum Block {
     Code { lang: Option<String>, lines: Vec<String> },
     /// A ```draw block: vector-diagram commands, rendered as a colored figure.
     Diagram { src: Vec<String> },
+    /// A ```table block: pipe-delimited rows, rendered as a real grid.
+    Table { src: Vec<String> },
     /// A list item; `ordered` carries the number for "1." style, None for bullets.
     ListItem { ordered: Option<u32>, spans: Vec<Span> },
 }
@@ -55,10 +57,9 @@ pub fn parse(md: &str) -> Vec<Block> {
                 .next()
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            let is_draw = matches!(
-                info.split_whitespace().next(),
-                Some("draw") | Some("diagram") | Some("muse-draw")
-            );
+            let first = info.split_whitespace().next();
+            let is_draw = matches!(first, Some("draw") | Some("diagram") | Some("muse-draw"));
+            let is_table = matches!(first, Some("table") | Some("grid"));
             let mut code = Vec::new();
             for l in lines.by_ref() {
                 if l.trim_start().starts_with("```") {
@@ -68,6 +69,8 @@ pub fn parse(md: &str) -> Vec<Block> {
             }
             if is_draw {
                 blocks.push(Block::Diagram { src: code });
+            } else if is_table {
+                blocks.push(Block::Table { src: code });
             } else {
                 blocks.push(Block::Code { lang, lines: code });
             }
