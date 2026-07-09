@@ -392,7 +392,10 @@ fn run() -> std::io::Result<()> {
 
     // Fresh page with the top bar on launch.
     surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
-    ui::draw_bar(&mut surf, &font, None);
+    {
+        let lbl = page_label(&nb, true);
+        ui::draw_bar(&mut surf, &font, Some(&lbl));
+    }
     disp.full_refresh(surf.w, surf.h);
 
     loop {
@@ -429,6 +432,8 @@ fn run() -> std::io::Result<()> {
                         } else if let Some(snap) = live_snapshot.take() {
                             // Past the newest saved page → back to the live page.
                             surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
+                            let lbl = page_label(&nb, true);
+                            ui::draw_bar(&mut surf, &font, Some(&lbl));
                             disp.full_refresh(surf.w, surf.h);
                         }
                     } else if idle && live_bottom > ui::CONTENT_TOP + 40 {
@@ -438,9 +443,10 @@ fn run() -> std::io::Result<()> {
                         let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
                         nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
                         surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
-                        ui::draw_bar(&mut surf, &font, None);
-                        disp.full_refresh(surf.w, surf.h);
                         nb.go_to_last();
+                        let lbl = page_label(&nb, true);
+                        ui::draw_bar(&mut surf, &font, Some(&lbl));
+                        disp.full_refresh(surf.w, surf.h);
                         live_bottom = ui::CONTENT_TOP;
                         fresh_page_pending = false;
                     }
@@ -755,7 +761,8 @@ fn run() -> std::io::Result<()> {
                             let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
                             nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
                             surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
-                            ui::draw_bar(&mut surf, &font, None);
+                            let lbl = page_label(&nb, true);
+                            ui::draw_bar(&mut surf, &font, Some(&lbl));
                             disp.full_refresh(surf.w, surf.h);
                             reveal_y = ui::CONTENT_TOP;
                         }
@@ -1112,25 +1119,37 @@ fn start_new_writing(
     if let Some(snap) = live_snapshot.take() {
         // Return from flipping history to the live writing page, exactly as it was.
         surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
+        let lbl = page_label(nb, true);
+        ui::draw_bar(surf, font, Some(&lbl));
         disp.full_refresh(surf.w, surf.h);
     }
     if *fresh_page_pending {
         let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
         nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
         surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
-        ui::draw_bar(surf, font, None);
-        disp.full_refresh(surf.w, surf.h);
         nb.go_to_last();
+        let lbl = page_label(nb, true);
+        ui::draw_bar(surf, font, Some(&lbl));
+        disp.full_refresh(surf.w, surf.h);
         *fresh_page_pending = false;
         *live_bottom = ui::CONTENT_TOP;
     }
 }
 
-/// Render the notebook's current page with the top bar + page indicator, then
-/// refresh. Used whenever the reader flips or the view snaps to a saved page.
+/// The "current / total" page label. The live writing page is always the last
+/// page beyond the saved ones, so total = saved pages + 1; on the live page the
+/// current page IS that last one.
+fn page_label(nb: &notebook::Notebook, on_live: bool) -> String {
+    let total = nb.leaf_count() + 1;
+    let cur = if on_live { total } else { nb.page() as usize + 1 };
+    format!("{cur} / {total}")
+}
+
+/// Render the notebook's current (saved) page with the top bar + page indicator,
+/// then refresh. Used whenever the reader flips or the view snaps to a page.
 fn show_page(surf: &mut Surface, disp: &display::Display, font: &FontRef, nb: &notebook::Notebook) {
     nb.render_current(surf);
-    let lbl = format!("{} / {}", nb.page() + 1, nb.page_count());
+    let lbl = page_label(nb, false);
     ui::draw_bar(surf, font, Some(&lbl));
     disp.full_refresh(surf.w, surf.h);
 }

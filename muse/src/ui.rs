@@ -8,9 +8,9 @@ use crate::typeset;
 use ab_glyph::FontRef;
 
 /// Height of the top bar in px. Content (writing + replies) starts below this.
-pub const BAR_H: i32 = 84;
+pub const BAR_H: i32 = 96;
 /// Top margin for content on a fresh page (just below the bar).
-pub const CONTENT_TOP: i32 = BAR_H + 12;
+pub const CONTENT_TOP: i32 = BAR_H + 14;
 
 /// Tap-target regions the bar exposes, in screen pixels.
 pub struct BarHit {
@@ -36,32 +36,36 @@ pub fn draw_bar(surf: &mut Surface, font: &FontRef, page_label: Option<&str>) ->
     let w = screen_w as i32;
     // Bar background + a hairline rule beneath it.
     surf.fill_rect(0, 0, screen_w, BAR_H as usize, WHITE);
-    surf.fill_rect(0, (BAR_H - 2) as usize, screen_w, 2, BLACK);
+    surf.fill_rect(0, (BAR_H - 3) as usize, screen_w, 3, BLACK);
 
-    // Wordmark, left.
-    let mark = script::rasterize_line(font, "Muse", 46.0);
-    typeset::blit(surf, &mark, 36, 18, BLACK, true);
+    // Wordmark, left — larger, bold.
+    let mark = script::rasterize_line(font, "Muse", 58.0);
+    typeset::blit(surf, &mark, 40, 16, BLACK, true);
 
-    // Page indicator, centered (only while browsing).
+    // Page indicator, centered.
     if let Some(label) = page_label {
-        let pl = script::rasterize_line(font, label, 30.0);
+        let pl = script::rasterize_line(font, label, 42.0);
         let cx = (w - pl.width as i32) / 2;
-        typeset::blit(surf, &pl, cx, 28, BLACK, false);
+        typeset::blit(surf, &pl, cx, 24, BLACK, false);
     }
 
-    // Right-aligned controls: "＋ New"  then  a settings dot-menu "•••".
+    // Rightmost: a drawn "menu" icon (three bars) — the Chats/menu button.
+    // Drawn with rectangles so it never depends on a font glyph (no tofu).
     let menu_r = w - 40;
-    let menu = script::rasterize_line(font, "\u{2699}", 34.0); // gear ⚙ (falls to a box if absent)
-    let menu_x0 = menu_r - menu.width as i32;
-    typeset::blit(surf, &menu, menu_x0, 24, BLACK, false);
+    let menu_w = 46usize;
+    let menu_x0 = menu_r - menu_w as i32;
+    for k in 0..3 {
+        surf.fill_rect(menu_x0 as usize, (30 + k * 16) as usize, menu_w, 5, BLACK);
+    }
 
-    let new = script::rasterize_line(font, "+ New", 34.0);
-    let new_r = menu_x0 - 40;
+    // "+ New" to the left of the menu icon.
+    let new = script::rasterize_line(font, "+ New", 44.0);
+    let new_r = menu_x0 - 44;
     let new_x0 = new_r - new.width as i32;
-    typeset::blit(surf, &new, new_x0, 24, BLACK, false);
+    typeset::blit(surf, &new, new_x0, 20, BLACK, false);
 
     BarHit {
-        new: (new_x0 - 16, new_r + 8),
-        menu: (menu_x0 - 16, menu_r + 8),
+        new: (new_x0 - 18, new_r + 10),
+        menu: (menu_x0 - 18, menu_r + 18),
     }
 }
