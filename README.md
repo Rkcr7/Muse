@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🖋️ Muse
+<img src="docs/img/logo.png" alt="Muse" width="220" />
+
+# Muse
 
 ### Write with the pen. Muse reads your page and writes back — in a flowing hand, with color, diagrams, and tables.
 
@@ -270,7 +272,7 @@ MUSE_OPENAI_REASONING=medium
 | `MUSE_OPENAI_BASE` | Endpoint base URL. Default `https://api.openai.com/v1`. |
 | `MUSE_OPENAI_MODEL` | Model id. Must be vision-capable. Default `gpt-4o-mini`. |
 | `MUSE_OPENAI_REASONING` | `reasoning_effort` for reasoning models (`low`/`medium`/`high`). |
-| `MUSE_OPENAI_MAX_TOKENS` | Reply cap; keep it roomy for thinking models. |
+| `MUSE_OPENAI_MAX_TOKENS` | Reply cap. Default `4000` — roomy, since thinking models spend hidden reasoning tokens against it. |
 
 <details>
 <summary><b>Example: Google Gemini (OpenAI-compatible)</b></summary>
