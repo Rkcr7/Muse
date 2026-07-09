@@ -563,7 +563,7 @@ impl HttpOracle {
         let max_tokens = std::env::var("MUSE_OPENAI_MAX_TOKENS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(4000);
+            .unwrap_or(6000);
         // Sent as "reasoning_effort". Defaults to "medium" (our default Gemini
         // Flash uses thinking well); override with MUSE_OPENAI_REASONING, or set
         // it to off/none/empty to omit the field entirely for providers or

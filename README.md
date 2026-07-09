@@ -244,7 +244,7 @@ MUSE_OPENAI_REASONING=medium
 | `MUSE_OPENAI_BASE` | Endpoint base URL. Default `…/v1beta/openai` (**Google Gemini**). |
 | `MUSE_OPENAI_MODEL` | Model id. Must be vision-capable. Default `gemini-3.5-flash`. |
 | `MUSE_OPENAI_REASONING` | `reasoning_effort`. Default `medium`; `low`/`high`, or `off` to omit. |
-| `MUSE_OPENAI_MAX_TOKENS` | Reply cap. Default `4000` — roomy, since thinking models spend hidden reasoning tokens against it. |
+| `MUSE_OPENAI_MAX_TOKENS` | Reply cap. Default `6000` — roomy, since thinking models spend hidden reasoning tokens against it. |
 
 <details>
 <summary><b>Example: Google Gemini (OpenAI-compatible)</b></summary>
