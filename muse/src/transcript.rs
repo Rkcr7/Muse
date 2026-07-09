@@ -35,17 +35,22 @@ pub struct Span {
 }
 
 /// Total canvas height in pixels = the sum of every block's height.
+/// Summed in i64 with saturating adds and clamped to i32 so a very long
+/// conversation can't overflow (debug panic / release wrap).
 pub fn total_height(blocks: &[Block]) -> i32 {
-    blocks.iter().map(|b| b.height).sum()
+    let sum = blocks.iter().fold(0i64, |acc, b| acc.saturating_add(b.height as i64));
+    sum.clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
 /// How many fixed-height pages the canvas spans (always at least one).
+/// The round-up add is done in i64 so `total + screen_h` can't overflow.
 pub fn page_count(total: i32, screen_h: i32) -> i32 {
     debug_assert!(screen_h > 0);
     if total <= 0 {
         return 1;
     }
-    (total + screen_h - 1) / screen_h
+    let count = (total as i64 + screen_h as i64 - 1) / screen_h as i64;
+    count.min(i32::MAX as i64) as i32
 }
 
 /// Pixel offset (canvas top → viewport top) for a given page index.

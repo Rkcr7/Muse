@@ -75,7 +75,19 @@ impl Notebook {
     /// `Surface::copy_rect(0, y, width, height)`.
     pub fn push(&mut self, kind: Kind, height: i32, bytes: Vec<u8>) {
         debug_assert_eq!(bytes.len(), height as usize * self.row_len);
-        self.leaves.push(Leaf { block: Block { kind, height }, bytes });
+        // Store RLE-compressed. A notebook page is ~95% white, so runs of
+        // identical pixel bytes collapse a ~14 MB full-page strip to a few KB —
+        // this is what keeps a long conversation from exhausting tablet RAM.
+        self.leaves.push(Leaf { block: Block { kind, height }, bytes: rle_compress(&bytes) });
+    }
+
+    /// Drop every leaf past the first `n` (undo a turn's saved pages), clamping
+    /// the current page into the shrunken range.
+    pub fn truncate_leaves(&mut self, n: usize) {
+        if n < self.leaves.len() {
+            self.leaves.truncate(n);
+            self.page = transcript::clamp_page(self.page, self.page_count());
+        }
     }
 
     /// Jump to the live (last) page — where new writing happens.
@@ -115,11 +127,80 @@ impl Notebook {
         let width = surf.w;
         for span in transcript::compose(&self.blocks(), offset, self.screen_h) {
             let leaf = &self.leaves[span.block];
+            // Leaves are stored RLE-compressed; expand the one we're pasting.
+            let raw = rle_decompress(&leaf.bytes, leaf.block.height as usize * self.row_len);
             let s = span.src_y as usize * self.row_len;
             let e = s + span.h as usize * self.row_len;
-            surf.paste_rect(0, span.dst_y as usize, width, span.h as usize, &leaf.bytes[s..e]);
+            if e <= raw.len() {
+                surf.paste_rect(0, span.dst_y as usize, width, span.h as usize, &raw[s..e]);
+            }
         }
     }
+}
+
+/// Run-length encode raw pixel bytes. A notebook page is dominated by long runs
+/// of identical bytes (white background, solid ink), so this collapses a ~14 MB
+/// full-page strip to a few KB. Format: repeated `[varint run-length][byte]`.
+fn rle_compress(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        let b = data[i];
+        let mut run = 1usize;
+        while i + run < data.len() && data[i + run] == b {
+            run += 1;
+        }
+        write_varint(&mut out, run as u64);
+        out.push(b);
+        i += run;
+    }
+    out
+}
+
+/// Inverse of `rle_compress`. `raw_len` is the known decompressed size.
+fn rle_decompress(data: &[u8], raw_len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw_len);
+    let mut i = 0;
+    while i < data.len() {
+        let (run, adv) = read_varint(&data[i..]);
+        i += adv;
+        if i >= data.len() {
+            break;
+        }
+        let b = data[i];
+        i += 1;
+        out.resize(out.len().saturating_add(run as usize), b);
+    }
+    out
+}
+
+/// LEB128-style unsigned varint.
+fn write_varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// Read a varint; returns (value, bytes consumed).
+fn read_varint(data: &[u8]) -> (u64, usize) {
+    let mut v = 0u64;
+    let mut shift = 0u32;
+    let mut n = 0;
+    for &byte in data {
+        v |= ((byte & 0x7f) as u64) << shift;
+        n += 1;
+        if byte & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    (v, n)
 }
 
 #[cfg(test)]
