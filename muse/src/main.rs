@@ -7,6 +7,7 @@
 //! QTFB_KEY is set, or full takeover via the vendor engine (quill) when
 //! built with --features takeover and launched with xochitl stopped.
 
+mod diagram;
 mod display;
 mod fb;
 mod help;
@@ -211,6 +212,46 @@ fn main() {
         Some("--oracle-test") => {
             let png = args.get(2).map(String::as_str).unwrap_or(PNG_PATH);
             std::process::exit(oracle_test(png));
+        }
+        // Off-device test: render a whole markdown reply (prose + ```draw) to a
+        // page PNG through the real layout pipeline.
+        //   muse --reply-test reply.md [out.png]
+        Some("--reply-test") => {
+            let inp = args.get(2).map(String::as_str).unwrap_or("/tmp/muse-reply.md");
+            let outp = args.get(3).map(String::as_str).unwrap_or("/tmp/muse-reply.png");
+            let md = std::fs::read_to_string(inp).unwrap_or_default();
+            let font = FontRef::try_from_slice(FONT_TTF).expect("font");
+            let mono_bytes = load_named_font_bytes("MUSE_CODE_FONT", "SpaceMono-Regular.ttf");
+            let mono = FontRef::try_from_slice(&mono_bytes).unwrap_or_else(|_| font.clone());
+            match render_markdown_png(&md, &font, &mono, outp) {
+                Ok(()) => {
+                    println!("wrote {outp}");
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("reply-test failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        // Off-device test: render a draw block file to a PNG. No display needed.
+        //   muse --draw-test in.draw [out.png]
+        Some("--draw-test") => {
+            let inp = args.get(2).map(String::as_str).unwrap_or("/tmp/muse.draw");
+            let outp = args.get(3).map(String::as_str).unwrap_or("/tmp/muse-draw.png");
+            let text = std::fs::read_to_string(inp).unwrap_or_default();
+            let lines: Vec<String> = text.lines().map(String::from).collect();
+            let font = FontRef::try_from_slice(FONT_TTF).expect("font");
+            match diagram::render_png(&lines, &font, 1000, 750, outp) {
+                Ok(()) => {
+                    println!("wrote {outp}");
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("draw-test failed: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
         Some("--version" | "-V") => {
             println!("muse {}", env!("CARGO_PKG_VERSION"));
@@ -1072,7 +1113,7 @@ fn run() -> std::io::Result<()> {
                         }
                         let tl = reveal_q.remove(0);
                         reveal_y += tl.top_gap;
-                        if reveal_y + tl.line.height as i32 > SCREEN_H as i32 - PAGE_FULL_MARGIN {
+                        if reveal_y + tl.height() > SCREEN_H as i32 - PAGE_FULL_MARGIN {
                             // Page full: save it and continue on a fresh one. We
                             // do NOT refresh the panel — overflow pages are built
                             // silently in the framebuffer so the reader stays on
@@ -1085,17 +1126,17 @@ fn run() -> std::io::Result<()> {
                             ui::draw_bar(&mut surf, &font, Some(&lbl));
                             reveal_y = ui::CONTENT_TOP;
                         }
-                        typeset::draw_line(&mut surf, &tl, reveal_y);
-                        if tl.heading || tl.code || !tl.tokens.is_empty() {
+                        typeset::draw_line(&mut surf, &tl, reveal_y, &font);
+                        if tl.heading || tl.code || tl.tile.is_some() || !tl.tokens.is_empty() {
                             reveal_color = true; // this reply has color to commit
                         }
                         // Only paint to the panel while we're still on the
                         // reader's first page; overflow pages stay off-screen.
                         if nb.leaf_count() == turn_first_page {
-                            let uw = tl.line.width as i32 + 16; // include the code rule
-                            disp.update((tl.x - 12).max(0), reveal_y, uw, tl.line.height as i32, true);
+                            let uw = tl.width() + 16; // include the code rule / tile
+                            disp.update((tl.x - 12).max(0), reveal_y, uw, tl.height(), true);
                         }
-                        reveal_y += typeset::advance(&tl.line);
+                        reveal_y += tl.step();
                     }
                     reveal_next = Instant::now() + Duration::from_millis(ms.max(1));
                 }
@@ -1508,6 +1549,41 @@ fn show_page(surf: &mut Surface, disp: &display::Display, font: &FontRef, nb: &n
     disp.full_refresh(surf.w, surf.h);
 }
 
+/// Off-device end-to-end test: lay out a whole Markdown reply (prose + ```draw
+/// tiles) through the real pipeline onto one page-sized RGB32 buffer and write
+/// it out as a color PNG. Overflow is clipped to a single page — this is a
+/// visual smoke test of layout + diagram tiles, not the paging logic.
+fn render_markdown_png(md: &str, prose: &FontRef, mono: &FontRef, path: &str) -> std::io::Result<()> {
+    let (w, h) = (SCREEN_W, SCREEN_H);
+    let mut buf = vec![0xFFu8; w * h * 4]; // white RGB32 (B,G,R,0xFF)
+    let ptr = buf.as_mut_ptr();
+    let mut surf = surface::Surface::new(ptr, buf.len(), w, h, w * 4, surface::PixFmt::Rgb32);
+    let max_w = SCREEN_W as i32 - 2 * MARGIN_X;
+    let lines = typeset::layout(&markdown::parse(md.trim()), prose, mono, reply_px(), MARGIN_X, max_w);
+    let mut y = ui::CONTENT_TOP;
+    for tl in &lines {
+        y += tl.top_gap;
+        if y + tl.height() > SCREEN_H as i32 - PAGE_FULL_MARGIN {
+            break; // single page for the test — stop at the first overflow
+        }
+        typeset::draw_line(&mut surf, tl, y, prose);
+        y += tl.step();
+    }
+    let mut rgb = vec![0u8; w * h * 3];
+    for i in 0..w * h {
+        rgb[i * 3] = buf[i * 4 + 2]; // R
+        rgb[i * 3 + 1] = buf[i * 4 + 1]; // G
+        rgb[i * 3 + 2] = buf[i * 4]; // B
+    }
+    let f = std::fs::File::create(path)?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut wr| wr.write_image_data(&rgb))
+        .map_err(std::io::Error::other)
+}
+
 /// Re-render a saved conversation into the notebook: each turn as the question
 /// (bold heading) followed by the reply, flowing across pages. Fills `nb` with
 /// the pages and leaves the last page on screen. Returns the final content y.
@@ -1550,12 +1626,12 @@ fn reopen_session(
                 // Pencil marker beside the question's first line (left gutter).
                 ui::draw_pencil(surf, 44, y, (tl.line.height as i32).min(60), you);
             }
-            typeset::draw_line(surf, tl, y);
-            y += typeset::advance(&tl.line);
+            typeset::draw_line(surf, tl, y, font);
+            y += tl.step();
         }
         for tl in &r_lines {
             y += tl.top_gap;
-            if y + tl.line.height as i32 > bottom {
+            if y + tl.height() > bottom {
                 let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
                 nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
                 surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
@@ -1563,8 +1639,8 @@ fn reopen_session(
                 ui::draw_bar(surf, font, Some(&lbl));
                 y = ui::CONTENT_TOP;
             }
-            typeset::draw_line(surf, tl, y);
-            y += typeset::advance(&tl.line);
+            typeset::draw_line(surf, tl, y, font);
+            y += tl.step();
         }
         y += 34; // breathing room between turns
     }

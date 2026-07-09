@@ -30,6 +30,8 @@ pub enum Block {
     /// Verbatim code lines, indentation preserved, rendered monospace. `lang`
     /// is the fence's info string (```python → Some("python")), if any.
     Code { lang: Option<String>, lines: Vec<String> },
+    /// A ```draw block: vector-diagram commands, rendered as a colored figure.
+    Diagram { src: Vec<String> },
     /// A list item; `ordered` carries the number for "1." style, None for bullets.
     ListItem { ordered: Option<u32>, spans: Vec<Span> },
 }
@@ -53,6 +55,10 @@ pub fn parse(md: &str) -> Vec<Block> {
                 .next()
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let is_draw = matches!(
+                info.split_whitespace().next(),
+                Some("draw") | Some("diagram") | Some("muse-draw")
+            );
             let mut code = Vec::new();
             for l in lines.by_ref() {
                 if l.trim_start().starts_with("```") {
@@ -60,7 +66,11 @@ pub fn parse(md: &str) -> Vec<Block> {
                 }
                 code.push(l.to_string());
             }
-            blocks.push(Block::Code { lang, lines: code });
+            if is_draw {
+                blocks.push(Block::Diagram { src: code });
+            } else {
+                blocks.push(Block::Code { lang, lines: code });
+            }
         } else if let Some((level, rest)) = heading(lt) {
             flush_para(&mut blocks, &mut para);
             blocks.push(Block::Heading { level, spans: parse_inline(rest) });

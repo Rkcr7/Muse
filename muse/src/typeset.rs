@@ -33,7 +33,46 @@ pub struct TLine {
     /// markers, or inline `code`/**bold**: (mask, dx from `x`, color). When
     /// non-empty these are drawn instead of the single `line` mask.
     pub tokens: Vec<(Line, i32, u16)>,
+    /// A vector diagram occupying a `w`×`h` box at (`x`, y). When set, this line
+    /// IS the diagram (drawn instead of any text) and its height is the tile's.
+    pub tile: Option<Tile>,
 }
+
+/// A parsed vector diagram plus the box it renders into on the page.
+pub struct Tile {
+    pub diagram: crate::diagram::Diagram,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl TLine {
+    /// Effective height of this line (the tile's box when it's a diagram).
+    pub fn height(&self) -> i32 {
+        match &self.tile {
+            Some(t) => t.h,
+            None => self.line.height as i32,
+        }
+    }
+
+    /// Effective width (tile box when a diagram, else the text width).
+    pub fn width(&self) -> i32 {
+        match &self.tile {
+            Some(t) => t.w,
+            None => self.line.width as i32,
+        }
+    }
+
+    /// Vertical advance after placing this line (adds the block gap for a tile).
+    pub fn step(&self) -> i32 {
+        match &self.tile {
+            Some(t) => t.h + BLOCK_GAP,
+            None => advance(&self.line),
+        }
+    }
+}
+
+/// Tallest a diagram tile may be (keeps a figure within a single page).
+const MAX_TILE_H: i32 = 1500;
 
 /// Extra leading between consecutive lines, as a fraction of text size.
 const LEADING: f32 = 0.30;
@@ -89,6 +128,7 @@ pub fn layout(
                             heading: false,
                             color: t.text,
                             tokens,
+                            tile: None,
                         });
                     } else {
                         out.push(TLine {
@@ -98,7 +138,7 @@ pub fn layout(
                             code: false,
                             heading: false,
                             color: t.text,
-                            tokens: Vec::new(),
+                            tokens: Vec::new(), tile: None,
                         });
                     }
                 }
@@ -121,6 +161,7 @@ pub fn layout(
                             heading: false,
                             color: t.text,
                             tokens,
+                            tile: None,
                         });
                         first = false;
                     }
@@ -133,11 +174,35 @@ pub fn layout(
                             code: true,
                             heading: false,
                             color: t.text,
-                            tokens: Vec::new(),
+                            tokens: Vec::new(), tile: None,
                         });
                         first = false;
                     }
                 }
+            }
+            Block::Diagram { src } => {
+                // A vector figure: parse the draw commands, size the tile to the
+                // text column (aspect-preserved, capped to a page), center it.
+                let d = crate::diagram::Diagram::parse(src);
+                if d.is_empty() {
+                    continue;
+                }
+                let mut w = max_w;
+                let mut h = (w as f32 * d.aspect()).round() as i32;
+                if h > MAX_TILE_H {
+                    h = MAX_TILE_H;
+                    w = (h as f32 / d.aspect().max(0.01)).round() as i32;
+                }
+                out.push(TLine {
+                    line: script::rasterize_line(prose, " ", base_px),
+                    x: left + (max_w - w).max(0) / 2,
+                    top_gap: BLOCK_GAP,
+                    code: false,
+                    heading: false,
+                    color: t.text,
+                    tokens: Vec::new(),
+                    tile: Some(Tile { diagram: d, w, h }),
+                });
             }
         }
     }
@@ -161,7 +226,11 @@ pub fn advance(line: &Line) -> i32 {
 /// Draw a laid-out line with its styling: a colored left-rule bar for code
 /// lines, and per-token colors for mixed lines. Weight follows the theme:
 /// headings are always bold; body prose and code obey the two weight toggles.
-pub fn draw_line(surf: &mut Surface, tl: &TLine, y: i32) {
+pub fn draw_line(surf: &mut Surface, tl: &TLine, y: i32, prose: &FontRef) {
+    if let Some(tile) = &tl.tile {
+        tile.diagram.render(surf, prose, tl.x, y, tile.w, tile.h);
+        return;
+    }
     let t = theme::theme();
     if tl.code {
         // The left-rule beside the code column.
@@ -344,7 +413,7 @@ fn push_wrapped(
             code: false,
             heading,
             color,
-            tokens: Vec::new(),
+            tokens: Vec::new(), tile: None,
         });
     }
 }
@@ -490,6 +559,7 @@ fn emit_line(
         heading,
         color: theme::theme().text,
         tokens,
+        tile: None,
     });
 }
 

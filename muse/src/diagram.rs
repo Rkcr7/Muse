@@ -1,0 +1,350 @@
+//! A tiny vector-diagram language for replies. The model emits a ```draw fenced
+//! block, one command per line, in a logical box (default 0..400 x 0..300); we
+//! map it into a box on the page and render with the surface's brush/stamp/fill,
+//! in color. Deliberately small and forgiving — unknown/short commands are
+//! skipped, never a hard error.
+//!
+//! Commands:
+//!   canvas W H            logical size (sets aspect; default 400x300)
+//!   color NAME            black|blue|red|green|teal|violet|orange|gray|magenta
+//!   width N               stroke width (logical)
+//!   line x1 y1 x2 y2
+//!   arrow x1 y1 x2 y2     line with an arrowhead at (x2,y2)
+//!   poly x1 y1 x2 y2 ...  open polyline (great for single-line art)
+//!   polygon x1 y1 ...     closed polygon
+//!   curve x1 y1 cx cy x2 y2   quadratic bezier (or 4 points -> cubic)
+//!   circle cx cy r        outline
+//!   disc cx cy r          filled circle
+//!   ellipse cx cy rx ry
+//!   rect x y w h          outline
+//!   box x y w h           filled rectangle
+//!   arc cx cy r a0 a1     arc from angle a0 to a1 (degrees)
+//!   dot x y
+//!   text x y "label"
+
+use crate::script;
+use crate::surface::{PixFmt, Surface, BLACK, BLUE, CRIMSON, FADED, GREEN, INDIGO, ORANGE, PURPLE, RED, TEAL};
+use crate::theme;
+use ab_glyph::FontRef;
+
+const DEF_CW: f32 = 400.0;
+const DEF_CH: f32 = 300.0;
+
+enum Cmd {
+    Color(u16),
+    Width(f32),
+    Line(f32, f32, f32, f32),
+    Arrow(f32, f32, f32, f32),
+    Poly(Vec<(f32, f32)>, bool), // closed?
+    FillPoly(Vec<(f32, f32)>),   // solid filled polygon
+    Curve(Vec<(f32, f32)>),      // 3 points = quadratic, 4 = cubic
+    Circle(f32, f32, f32),
+    Disc(f32, f32, f32),
+    Ellipse(f32, f32, f32, f32),
+    Rect(f32, f32, f32, f32),
+    Box(f32, f32, f32, f32),
+    Arc(f32, f32, f32, f32, f32), // cx, cy, r, a0, a1 (degrees)
+    Dot(f32, f32),
+    Text(f32, f32, String),
+}
+
+pub struct Diagram {
+    cw: f32,
+    ch: f32,
+    cmds: Vec<Cmd>,
+}
+
+fn color_of(name: &str) -> Option<u16> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "black" => BLACK,
+        "blue" => BLUE,
+        "red" => RED,
+        "green" => GREEN,
+        "teal" | "cyan" => TEAL,
+        "violet" | "purple" | "indigo" => INDIGO,
+        "orange" | "amber" => ORANGE,
+        "gray" | "grey" => FADED,
+        "magenta" | "pink" => PURPLE,
+        "crimson" => CRIMSON,
+        _ => return None,
+    })
+}
+
+fn nums(parts: &[&str]) -> Vec<f32> {
+    parts.iter().filter_map(|p| p.trim_end_matches(',').parse::<f32>().ok()).collect()
+}
+
+fn pairs(n: &[f32]) -> Vec<(f32, f32)> {
+    (0..n.len() / 2).map(|i| (n[2 * i], n[2 * i + 1])).collect()
+}
+
+fn label_of(ln: &str) -> String {
+    if let (Some(a), Some(b)) = (ln.find('"'), ln.rfind('"')) {
+        if b > a {
+            return ln[a + 1..b].to_string();
+        }
+    }
+    // No quotes: take everything after "text x y ".
+    ln.split_whitespace().skip(3).collect::<Vec<_>>().join(" ")
+}
+
+impl Diagram {
+    pub fn parse(lines: &[String]) -> Self {
+        let (mut cw, mut ch) = (DEF_CW, DEF_CH);
+        let mut cmds = Vec::new();
+        for raw in lines {
+            let ln = raw.trim();
+            if ln.is_empty() || ln.starts_with('#') || ln.starts_with("```") {
+                continue;
+            }
+            let parts: Vec<&str> = ln.split_whitespace().collect();
+            let cmd = parts[0].to_ascii_lowercase();
+            let a = &parts[1..];
+            let n = nums(a);
+            match cmd.as_str() {
+                "canvas" if n.len() >= 2 => {
+                    cw = n[0].max(1.0);
+                    ch = n[1].max(1.0);
+                }
+                "color" | "colour" if !a.is_empty() => {
+                    if let Some(c) = color_of(a[0]) {
+                        cmds.push(Cmd::Color(c));
+                    }
+                }
+                "width" | "stroke" if !n.is_empty() => cmds.push(Cmd::Width(n[0].max(0.5))),
+                "line" if n.len() >= 4 => cmds.push(Cmd::Line(n[0], n[1], n[2], n[3])),
+                "arrow" if n.len() >= 4 => cmds.push(Cmd::Arrow(n[0], n[1], n[2], n[3])),
+                "poly" | "polyline" if n.len() >= 4 => cmds.push(Cmd::Poly(pairs(&n), false)),
+                "polygon" if n.len() >= 6 => cmds.push(Cmd::Poly(pairs(&n), true)),
+                "fillpoly" | "fill" if n.len() >= 6 => cmds.push(Cmd::FillPoly(pairs(&n))),
+                "curve" | "bezier" if n.len() >= 6 => cmds.push(Cmd::Curve(pairs(&n))),
+                "circle" if n.len() >= 3 => cmds.push(Cmd::Circle(n[0], n[1], n[2])),
+                "disc" | "fillcircle" | "dot_big" if n.len() >= 3 => {
+                    cmds.push(Cmd::Disc(n[0], n[1], n[2]))
+                }
+                "ellipse" | "oval" if n.len() >= 4 => {
+                    cmds.push(Cmd::Ellipse(n[0], n[1], n[2], n[3]))
+                }
+                "rect" if n.len() >= 4 => cmds.push(Cmd::Rect(n[0], n[1], n[2], n[3])),
+                "box" | "fillrect" if n.len() >= 4 => cmds.push(Cmd::Box(n[0], n[1], n[2], n[3])),
+                "arc" if n.len() >= 5 => cmds.push(Cmd::Arc(n[0], n[1], n[2], n[3], n[4])),
+                "dot" | "point" if n.len() >= 2 => cmds.push(Cmd::Dot(n[0], n[1])),
+                "text" | "label" if n.len() >= 2 => cmds.push(Cmd::Text(n[0], n[1], label_of(ln))),
+                _ => {}
+            }
+        }
+        Diagram { cw, ch, cmds }
+    }
+
+    /// Height/width ratio of the logical canvas (used to size the tile).
+    pub fn aspect(&self) -> f32 {
+        self.ch / self.cw
+    }
+
+    /// True if it carries nothing drawable (so the caller can skip an empty tile).
+    pub fn is_empty(&self) -> bool {
+        self.cmds.iter().all(|c| matches!(c, Cmd::Color(_) | Cmd::Width(_)))
+    }
+
+    /// Render into the page box (x0, y0, w, h). Aspect is preserved via a single
+    /// uniform scale, so circles stay round.
+    pub fn render(&self, surf: &mut Surface, prose: &FontRef, x0: i32, y0: i32, w: i32, h: i32) {
+        let t = theme::theme();
+        let sc = (w as f32 / self.cw).min(h as f32 / self.ch);
+        let px = |lx: f32| x0 + (lx * sc).round() as i32;
+        let py = |ly: f32| y0 + (ly * sc).round() as i32;
+        let rs = |r: f32| (r * sc).round().max(1.0) as i32;
+        let mut color = BLACK;
+        let mut wid = (2.5 * sc).round().max(2.0) as i32;
+        for cmd in &self.cmds {
+            let col = if t.colors_on { color } else { t.text };
+            match cmd {
+                Cmd::Color(c) => color = *c,
+                Cmd::Width(x) => wid = (x * sc).round().max(1.0) as i32,
+                Cmd::Line(a, b, c, d) => surf.brush_line(px(*a), py(*b), px(*c), py(*d), wid, col),
+                Cmd::Arrow(a, b, c, d) => {
+                    let (x1, y1, x2, y2) = (px(*a), py(*b), px(*c), py(*d));
+                    surf.brush_line(x1, y1, x2, y2, wid, col);
+                    arrowhead(surf, x1, y1, x2, y2, wid, col, sc);
+                }
+                Cmd::Poly(pts, closed) => {
+                    let sp: Vec<(i32, i32)> = pts.iter().map(|(x, y)| (px(*x), py(*y))).collect();
+                    draw_poly(surf, &sp, *closed, wid, col);
+                }
+                Cmd::FillPoly(pts) => {
+                    let sp: Vec<(i32, i32)> = pts.iter().map(|(x, y)| (px(*x), py(*y))).collect();
+                    fill_poly(surf, &sp, col);
+                }
+                Cmd::Curve(pts) => {
+                    let sp: Vec<(i32, i32)> = pts.iter().map(|(x, y)| (px(*x), py(*y))).collect();
+                    draw_curve(surf, &sp, wid, col);
+                }
+                Cmd::Circle(cx, cy, r) => draw_ellipse(surf, px(*cx), py(*cy), rs(*r), rs(*r), wid, col),
+                Cmd::Disc(cx, cy, r) => surf.stamp(px(*cx), py(*cy), rs(*r), col),
+                Cmd::Ellipse(cx, cy, rx, ry) => draw_ellipse(surf, px(*cx), py(*cy), rs(*rx), rs(*ry), wid, col),
+                Cmd::Rect(x, y, ww, hh) => draw_rect(surf, px(*x), py(*y), rs(*ww), rs(*hh), wid, col),
+                Cmd::Box(x, y, ww, hh) => surf.fill_rect(
+                    px(*x).max(0) as usize,
+                    py(*y).max(0) as usize,
+                    rs(*ww).max(0) as usize,
+                    rs(*hh).max(0) as usize,
+                    col,
+                ),
+                Cmd::Arc(cx, cy, r, a0, a1) => draw_arc(surf, px(*cx), py(*cy), rs(*r), *a0, *a1, wid, col),
+                Cmd::Dot(x, y) => surf.stamp(px(*x), py(*y), (wid + 1).max(3), col),
+                Cmd::Text(x, y, s) => draw_text(surf, prose, px(*x), py(*y), (13.0 * sc).max(18.0), s, col),
+            }
+        }
+    }
+}
+
+fn draw_poly(surf: &mut Surface, p: &[(i32, i32)], closed: bool, wid: i32, col: u16) {
+    for i in 1..p.len() {
+        surf.brush_line(p[i - 1].0, p[i - 1].1, p[i].0, p[i].1, wid, col);
+    }
+    if closed && p.len() > 2 {
+        let (a, b) = (p[0], p[p.len() - 1]);
+        surf.brush_line(b.0, b.1, a.0, a.1, wid, col);
+    }
+}
+
+/// Scanline-fill a polygon (even-odd rule). Clamped to the surface.
+fn fill_poly(surf: &mut Surface, p: &[(i32, i32)], col: u16) {
+    if p.len() < 3 {
+        return;
+    }
+    let (mut ymin, mut ymax) = (i32::MAX, i32::MIN);
+    for &(_, y) in p {
+        ymin = ymin.min(y);
+        ymax = ymax.max(y);
+    }
+    ymin = ymin.max(0);
+    ymax = ymax.min(surf.h as i32 - 1);
+    let n = p.len();
+    let mut xs: Vec<i32> = Vec::new();
+    for y in ymin..=ymax {
+        xs.clear();
+        for i in 0..n {
+            let (x1, y1) = p[i];
+            let (x2, y2) = p[(i + 1) % n];
+            if (y1 <= y && y2 > y) || (y2 <= y && y1 > y) {
+                let x = x1 as f32 + (y - y1) as f32 * (x2 - x1) as f32 / (y2 - y1) as f32;
+                xs.push(x.round() as i32);
+            }
+        }
+        xs.sort_unstable();
+        let mut i = 0;
+        while i + 1 < xs.len() {
+            for x in xs[i]..=xs[i + 1] {
+                surf.put_px(x, y, col);
+            }
+            i += 2;
+        }
+    }
+}
+
+fn draw_curve(surf: &mut Surface, p: &[(i32, i32)], wid: i32, col: u16) {
+    let n = 28;
+    let mut prev = (p[0].0 as f32, p[0].1 as f32);
+    let f = |c: (i32, i32)| (c.0 as f32, c.1 as f32);
+    for i in 1..=n {
+        let t = i as f32 / n as f32;
+        let pt = if p.len() >= 4 {
+            bezier3(f(p[0]), f(p[1]), f(p[2]), f(p[3]), t)
+        } else {
+            bezier2(f(p[0]), f(p[1]), f(p[2]), t)
+        };
+        surf.brush_line(prev.0 as i32, prev.1 as i32, pt.0 as i32, pt.1 as i32, wid, col);
+        prev = pt;
+    }
+}
+
+fn bezier2(a: (f32, f32), b: (f32, f32), c: (f32, f32), t: f32) -> (f32, f32) {
+    let u = 1.0 - t;
+    (
+        u * u * a.0 + 2.0 * u * t * b.0 + t * t * c.0,
+        u * u * a.1 + 2.0 * u * t * b.1 + t * t * c.1,
+    )
+}
+
+fn bezier3(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32), t: f32) -> (f32, f32) {
+    let u = 1.0 - t;
+    let (u2, t2) = (u * u, t * t);
+    (
+        u2 * u * a.0 + 3.0 * u2 * t * b.0 + 3.0 * u * t2 * c.0 + t2 * t * d.0,
+        u2 * u * a.1 + 3.0 * u2 * t * b.1 + 3.0 * u * t2 * c.1 + t2 * t * d.1,
+    )
+}
+
+fn draw_ellipse(surf: &mut Surface, cx: i32, cy: i32, rx: i32, ry: i32, wid: i32, col: u16) {
+    let steps = (rx.max(ry) as f32 * 0.6).clamp(16.0, 96.0) as i32;
+    let mut prev = (cx + rx, cy);
+    for i in 1..=steps {
+        let a = std::f32::consts::TAU * i as f32 / steps as f32;
+        let p = (cx + (rx as f32 * a.cos()) as i32, cy + (ry as f32 * a.sin()) as i32);
+        surf.brush_line(prev.0, prev.1, p.0, p.1, wid, col);
+        prev = p;
+    }
+}
+
+fn draw_arc(surf: &mut Surface, cx: i32, cy: i32, r: i32, a0: f32, a1: f32, wid: i32, col: u16) {
+    let steps = ((a1 - a0).abs() / 6.0).clamp(4.0, 96.0) as i32;
+    let d2r = std::f32::consts::PI / 180.0;
+    let mut prev = (cx + (r as f32 * (a0 * d2r).cos()) as i32, cy + (r as f32 * (a0 * d2r).sin()) as i32);
+    for i in 1..=steps {
+        let a = (a0 + (a1 - a0) * i as f32 / steps as f32) * d2r;
+        let p = (cx + (r as f32 * a.cos()) as i32, cy + (r as f32 * a.sin()) as i32);
+        surf.brush_line(prev.0, prev.1, p.0, p.1, wid, col);
+        prev = p;
+    }
+}
+
+fn draw_rect(surf: &mut Surface, x: i32, y: i32, w: i32, h: i32, wid: i32, col: u16) {
+    surf.brush_line(x, y, x + w, y, wid, col);
+    surf.brush_line(x + w, y, x + w, y + h, wid, col);
+    surf.brush_line(x + w, y + h, x, y + h, wid, col);
+    surf.brush_line(x, y + h, x, y, wid, col);
+}
+
+fn arrowhead(surf: &mut Surface, x1: i32, y1: i32, x2: i32, y2: i32, wid: i32, col: u16, sc: f32) {
+    let ang = ((y2 - y1) as f32).atan2((x2 - x1) as f32);
+    let l = (14.0 * sc).max(9.0);
+    for &s in &[0.42f32, -0.42] {
+        let hx = x2 as f32 - l * (ang + s).cos();
+        let hy = y2 as f32 - l * (ang + s).sin();
+        surf.brush_line(x2, y2, hx as i32, hy as i32, wid, col);
+    }
+}
+
+fn draw_text(surf: &mut Surface, prose: &FontRef, cx: i32, cy: i32, size: f32, s: &str, col: u16) {
+    if s.is_empty() {
+        return;
+    }
+    let line = script::rasterize_line(prose, s, size);
+    let x = cx - line.width as i32 / 2;
+    let y = cy - line.height as i32 / 2;
+    crate::typeset::blit(surf, &line, x, y, col, false);
+}
+
+/// Render a draw block to a color PNG on disk — off-device testing of the DSL
+/// against real model output (`muse --draw-test in.draw out.png`).
+pub fn render_png(lines: &[String], prose: &FontRef, w: usize, h: usize, path: &str) -> std::io::Result<()> {
+    let mut buf = vec![0xFFu8; w * h * 4]; // white RGB32 (B,G,R,0xFF)
+    let ptr = buf.as_mut_ptr();
+    let mut surf = Surface::new(ptr, buf.len(), w, h, w * 4, PixFmt::Rgb32);
+    let m = 24i32;
+    Diagram::parse(lines).render(&mut surf, prose, m, m, w as i32 - 2 * m, h as i32 - 2 * m);
+    let mut rgb = vec![0u8; w * h * 3];
+    for i in 0..w * h {
+        rgb[i * 3] = buf[i * 4 + 2]; // R
+        rgb[i * 3 + 1] = buf[i * 4 + 1]; // G
+        rgb[i * 3 + 2] = buf[i * 4]; // B
+    }
+    let f = std::fs::File::create(path)?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut wr| wr.write_image_data(&rgb))
+        .map_err(std::io::Error::other)
+}
