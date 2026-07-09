@@ -56,6 +56,16 @@ impl Notebook {
         self.page
     }
 
+    /// How many pages have been saved to the notebook (for turn page-tracking).
+    pub fn leaf_count(&self) -> usize {
+        self.leaves.len()
+    }
+
+    /// Jump to a specific page (clamped to the valid range).
+    pub fn set_page(&mut self, p: i32) {
+        self.page = transcript::clamp_page(p, self.page_count());
+    }
+
     pub fn is_empty(&self) -> bool {
         self.leaves.is_empty()
     }

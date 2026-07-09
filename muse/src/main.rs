@@ -363,6 +363,10 @@ fn run() -> std::io::Result<()> {
     let mut reveal_y: i32 = 0;
     let mut revealed_blocks: usize = 0;
     let mut reveal_next = Instant::now();
+    // Notebook page count at the start of this turn, so a multi-page answer can
+    // snap back to its first page (your question + the start of the answer) when
+    // it finishes, instead of leaving you stranded on the last page.
+    let mut turn_first_page: usize = 0;
     let mut state = State::Listening { last_pen: None };
     let mut pen_down = false;
     // The turn being remembered: strokes captured at commit, transcript and
@@ -639,6 +643,7 @@ fn run() -> std::io::Result<()> {
                         reveal_y = reply_y0;
                         revealed_blocks = 0;
                         reveal_next = Instant::now();
+                        turn_first_page = nb.leaf_count();
                         State::Thinking { rx, pulse: Instant::now(), blot_on: false, since: Instant::now() }
                     }
                 }
@@ -762,6 +767,16 @@ fn run() -> std::io::Result<()> {
                     turn_strokes = Vec::new();
                     live_bottom = reveal_y.max(reply_y0);
                     fresh_page_pending = live_bottom > SCREEN_H as i32 - 380;
+                    // If the answer spanned multiple pages, snap back to its
+                    // FIRST page (your question + the start of the answer) so you
+                    // read top-to-bottom. The last (partial) page becomes the
+                    // live page — swipe forward past the answer to return to it.
+                    if nb.leaf_count() > turn_first_page {
+                        live_snapshot = Some(surf.copy_rect(0, 0, surf.w, SCREEN_H));
+                        nb.set_page(turn_first_page as i32);
+                        nb.render_current(&mut surf);
+                        disp.full_refresh(surf.w, surf.h);
+                    }
                     State::Listening { last_pen: None }
                 } else if reveal_y == reply_y0 && reveal_q.is_empty() && pulse.elapsed() >= Duration::from_millis(500) {
                     // Nothing inked yet: pulse the thinking dot.
