@@ -20,6 +20,7 @@ mod power;
 mod qtfb;
 mod script;
 mod surface;
+mod theme;
 mod touch;
 mod transcript;
 mod typeset;
@@ -54,6 +55,17 @@ fn idle_commit_dur() -> Duration {
 /// Generous: thinking models can lead with a long silence.
 const ORACLE_PATIENCE: Duration = Duration::from_secs(120);
 const MARGIN_X: i32 = 120;
+/// How little vertical room (px) must remain below the last content before the
+/// NEXT pen stroke starts a fresh page. Small = use nearly the whole page and
+/// keep follow-ups on the same sheet; only turn when there's genuinely no room
+/// left for another line. This is the SINGLE source for the page-full decision.
+const PAGE_FULL_MARGIN: i32 = 80;
+/// How many times a failed turn is silently re-sent before showing the "couldn't
+/// reach the model" note — rides over a transient network/upstream hiccup.
+const MAX_TURN_RETRIES: u32 = 2;
+/// Window for a second power press to count as a double-press (crispen refresh)
+/// rather than sleep. A lone press sleeps once this elapses.
+const DOUBLE_PRESS: Duration = Duration::from_millis(800);
 
 /// Reply text size in px. Config: MUSE_REPLY_PX (clamped 24..=200), default 96.
 fn reply_px() -> f32 {
@@ -138,6 +150,19 @@ oracle.env.example for every MUSE_* variable.
 
 type OracleRx = mpsc::Receiver<Result<Event, String>>;
 
+/// Snapshot of the page taken just before a turn's question was written, so the
+/// whole exchange (question + its answer) can be undone as one unit.
+struct TurnCheckpoint {
+    /// The live page framebuffer as it was before the question.
+    fb: Vec<u8>,
+    /// Notebook leaf count before the turn; any extra leaves are its overflow.
+    leaf_count: usize,
+    /// Content bottom on the live page before the question.
+    live_bottom: i32,
+    /// Memory entry id of the completed turn (to forget it); 0 if none saved.
+    turn_id: u64,
+}
+
 enum State {
     Listening { last_pen: Option<Instant> },
     Drinking { stage: u32, next: Instant, region: BBox, rx: OracleRx },
@@ -220,7 +245,7 @@ fn oracle_test(png: &str) -> i32 {
     let ctx = build_ctx(&store, 0);
     let (tx, rx) = mpsc::channel();
     let t0 = Instant::now();
-    o.ask(png, &ctx, tx);
+    o.ask(png, &ctx, tx, Arc::new(AtomicBool::new(false)));
     let mut got = String::new();
     loop {
         match rx.recv() {
@@ -324,6 +349,9 @@ fn run() -> std::io::Result<()> {
     // Ignore power presses briefly after a wake: the waking press itself (and
     // key bounce) arrives on our grabbed fd and must not re-suspend.
     let mut power_grace = Instant::now();
+    // When the first power press landed, so a quick second press can be read as
+    // a double-press (crispen) rather than sleep. `None` = no press pending.
+    let mut power_press_at: Option<Instant> = None;
 
     let sigterm = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&sigterm))?;
@@ -361,10 +389,6 @@ fn run() -> std::io::Result<()> {
     // content on the current page; `reply_y0` is where the reply begins.
     let mut live_bottom: i32 = ui::CONTENT_TOP; // top margin, just below the bar
     let mut reply_y0: i32 = 0;
-    // Only set when the live page is genuinely full: the next time the pen
-    // starts writing we save the page to `nb` and clear to a fresh one.
-    // Otherwise turns simply stack down the page (smooth, no refresh).
-    let mut fresh_page_pending = false;
     // While flipping back through history, the live (writing) page is snapshotted
     // here so the next pen stroke restores it exactly — flipping never loses work.
     let mut live_snapshot: Option<Vec<u8>> = None;
@@ -381,6 +405,9 @@ fn run() -> std::io::Result<()> {
     let mut reveal_y: i32 = 0;
     let mut revealed_blocks: usize = 0;
     let mut reveal_next = Instant::now();
+    // Whether the reply contains color (headings/code) → do a color-commit
+    // refresh after it streams in (the slow color pass happens once, at the end).
+    let mut reveal_color = false;
     // Notebook page count at the start of this turn, so a multi-page answer can
     // snap back to its first page (your question + the start of the answer) when
     // it finishes, instead of leaving you stranded on the last page.
@@ -398,6 +425,19 @@ fn run() -> std::io::Result<()> {
     let mut turn_reply = String::new();
     let mut turn_transcript: Option<String> = None;
     let mut turn_failed = false;
+    // How many times THIS turn has been silently re-sent after a failure with
+    // nothing inked yet. Reset when a new turn starts; drives the auto-retry that
+    // rides over a transient "couldn't reach the model" hiccup.
+    let mut turn_retries: u32 = 0;
+    // Undo of a whole exchange. `pending_restore` is captured on the first pen
+    // stroke of a new question (the clean page before it); once that turn's
+    // answer finishes it becomes `undo_turn`, the point Undo rolls back to when
+    // there's no in-progress ink left to undo stroke-by-stroke.
+    let mut pending_restore: Option<TurnCheckpoint> = None;
+    let mut undo_turn: Option<TurnCheckpoint> = None;
+    // Cancellation flag for the in-flight turn: set true to tell the oracle to
+    // stop streaming (undo / ＋New / opening another chat while a reply is live).
+    let mut turn_cancel: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
     // Raw stylus contact, tracked in every state (the guide dismisses on it).
     // `stylus_on` is the level; `stylus_tapped` latches any contact seen this
     // loop iteration, so a tap that starts AND ends within one drain still
@@ -447,6 +487,12 @@ fn run() -> std::io::Result<()> {
                     }
                 }
                 touch::Gesture::NextPage => {
+                    // Forward swipe ONLY navigates newer while browsing history —
+                    // it never CREATES a page. (The old "swipe forward on the live
+                    // page makes a fresh blank page" was too easy to trigger by
+                    // accident, fragmenting the conversation onto a new page even
+                    // with space left. New pages now come only from filling the
+                    // page while writing, or from ＋New.)
                     let idle = matches!(state, State::Listening { .. }) && !pen_down && user_ink.is_empty();
                     if idle && live_snapshot.is_some() {
                         if nb.flip(1) {
@@ -458,10 +504,24 @@ fn run() -> std::io::Result<()> {
                             ui::draw_bar(&mut surf, &font, Some(&lbl));
                             disp.full_refresh(surf.w, surf.h);
                         }
+                    }
+                }
+                touch::Gesture::NewPage => {
+                    // A long, DELIBERATE forward drag. While browsing it just goes
+                    // newer (like a normal swipe); on the live page with content it
+                    // turns to a fresh blank page in the same conversation. Because
+                    // it needs a long drag, a settling hand can't trigger it.
+                    let idle = matches!(state, State::Listening { .. }) && !pen_down && user_ink.is_empty();
+                    if idle && live_snapshot.is_some() {
+                        if nb.flip(1) {
+                            show_page(&mut surf, &disp, &font, &nb);
+                        } else if let Some(snap) = live_snapshot.take() {
+                            surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
+                            let lbl = page_label(&nb, true);
+                            ui::draw_bar(&mut surf, &font, Some(&lbl));
+                            disp.full_refresh(surf.w, surf.h);
+                        }
                     } else if idle && live_bottom > ui::CONTENT_TOP + 40 {
-                        // On the live page with content: swipe forward opens a
-                        // FRESH blank page to write on (same conversation). The
-                        // current page is saved so you can swipe back to it.
                         let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
                         nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
                         surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
@@ -470,7 +530,6 @@ fn run() -> std::io::Result<()> {
                         ui::draw_bar(&mut surf, &font, Some(&lbl));
                         disp.full_refresh(surf.w, surf.h);
                         live_bottom = ui::CONTENT_TOP;
-                        fresh_page_pending = false;
                     }
                 }
                 touch::Gesture::Tap(px, py) => {
@@ -487,12 +546,31 @@ fn run() -> std::io::Result<()> {
                         let in_prev = d.prev.map_or(false, |(y0, y1)| py >= y0 && py <= y1) && px < panel_w / 2;
                         let in_next = d.next.map_or(false, |(y0, y1)| py >= y0 && py <= y1) && px >= panel_w / 2 && px < panel_w;
                         if let Some((sid, _, _)) = row {
-                            if let Some(ref s) = store {
+                            if px >= d.del_x {
+                                // Tap on the row's "Delete" → forget that chat and
+                                // stay in the drawer, redrawn without the row.
+                                if let Some(ref mut s) = store {
+                                    let n = s.delete_session(sid);
+                                    eprintln!("muse: deleted chat {sid} ({n} turns)");
+                                }
+                                let sessions = store.as_ref().map(|s| s.sessions()).unwrap_or_default();
+                                let mut d2 = ui::draw_drawer(&mut surf, &font, &sessions, drawer_page);
+                                // If that emptied the last page, step back one.
+                                if drawer_page > 0 && d2.rows.is_empty() {
+                                    drawer_page -= 1;
+                                    d2 = ui::draw_drawer(&mut surf, &font, &sessions, drawer_page);
+                                }
+                                disp.full_refresh(surf.w, surf.h);
+                                drawer = Some(d2);
+                            } else if let Some(ref s) = store {
                                 let turns = s.session_turns(sid);
                                 conv_start = sid;
+                                // A different conversation invalidates any undo.
+                                turn_cancel.store(true, Ordering::Relaxed);
+                                pending_restore = None;
+                                undo_turn = None;
                                 nb = notebook::Notebook::new(SCREEN_H as i32, surf.w * surf.bpp());
                                 live_bottom = reopen_session(&mut surf, &disp, &font, &mono, &mut nb, &turns);
-                                fresh_page_pending = live_bottom > SCREEN_H as i32 - 140;
                                 if nb.leaf_count() > 0 {
                                     live_snapshot = Some(surf.copy_rect(0, 0, surf.w, SCREEN_H));
                                     nb.set_page(0);
@@ -514,16 +592,49 @@ fn run() -> std::io::Result<()> {
                             disp.full_refresh(surf.w, surf.h);
                             drawer = Some(d2);
                         } else {
-                            // Close: restore the page that was under the drawer.
+                            // Close: restore the page that was under the drawer,
+                            // then drop its ~14 MB snapshot instead of holding it.
                             surf.paste_rect(0, 0, surf.w, SCREEN_H, &drawer_under);
+                            drawer_under = Vec::new();
                             disp.full_refresh(surf.w, surf.h);
+                        }
+                    } else if matches!(state, State::Listening { .. })
+                        && !pen_down
+                        && bar_hit.hit_undo(px, py)
+                    {
+                        // Undo: first rub out the last handwritten stroke; once
+                        // there's no in-progress ink, roll back the whole last
+                        // exchange — the question AND the answer it produced.
+                        if let Some(d) = user_ink.undo(&mut surf) {
+                            let (x, y, w, h) = d.rect();
+                            disp.update(x, y, w, h, false);
+                        } else if let Some(cp) = undo_turn.take() {
+                            // Drop the turn's overflow pages, restore the page as
+                            // it was before the question, and forget it in memory.
+                            turn_cancel.store(true, Ordering::Relaxed);
+                            nb.truncate_leaves(cp.leaf_count);
+                            surf.paste_rect(0, 0, surf.w, SCREEN_H, &cp.fb);
+                            live_bottom = cp.live_bottom;
+                            live_snapshot = None;
+                            nb.go_to_last();
+                            if cp.turn_id != 0 {
+                                if let Some(ref mut s) = store {
+                                    s.delete_entry(cp.turn_id);
+                                }
+                            }
+                            let lbl = page_label(&nb, true);
+                            ui::draw_bar(&mut surf, &font, Some(&lbl));
+                            disp.full_refresh(surf.w, surf.h);
+                            eprintln!("muse: undid last exchange");
                         }
                     } else if idle && bar_hit.hit_new(px, py) {
                         // ＋New: fresh conversation on a blank page (context resets).
                         conv_start = now_secs();
+                        turn_cancel.store(true, Ordering::Relaxed);
+                        pending_restore = None;
+                        undo_turn = None;
                         nb = notebook::Notebook::new(SCREEN_H as i32, surf.w * surf.bpp());
                         live_snapshot = None;
-                        fresh_page_pending = false;
                         live_bottom = ui::CONTENT_TOP;
                         surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
                         let lbl = page_label(&nb, true);
@@ -576,10 +687,26 @@ fn run() -> std::io::Result<()> {
             }
         }
 
-        // ---- power button: sleep page, suspend, restore on wake ----
+        // ---- power button: single press → sleep; double press → crispen ----
         if let Some(ref mut p) = power_dev {
-            let pressed = p.drain_pressed();
-            if pressed && Instant::now() >= power_grace {
+            if p.drain_pressed() && Instant::now() >= power_grace {
+                match power_press_at {
+                    // Second press within the window → re-develop the whole panel
+                    // (clears ghosting, brightens ink/colors) instead of sleeping,
+                    // like a double-press on the stock tablet.
+                    Some(t) if t.elapsed() < DOUBLE_PRESS => {
+                        power_press_at = None;
+                        eprintln!("muse: crispen (double-press)");
+                        disp.color_refresh(surf.w, surf.h);
+                    }
+                    // First press → arm; we sleep only if no second press follows.
+                    _ => power_press_at = Some(Instant::now()),
+                }
+            }
+            // A lone press that outlived the double-press window → sleep now.
+            let do_sleep = matches!(power_press_at, Some(t) if t.elapsed() >= DOUBLE_PRESS);
+            if do_sleep {
+                power_press_at = None;
                 eprintln!("muse: sleeping (power button)");
                 let saved = help::show_sleep(&mut surf, &font);
                 disp.full_refresh(surf.w, surf.h);
@@ -600,6 +727,14 @@ fn run() -> std::io::Result<()> {
                     while t0.elapsed() < Duration::from_secs(6) {
                         std::thread::sleep(Duration::from_millis(400));
                         if power::suspend_count() > count0 {
+                            break 'sleeping;
+                        }
+                        // A press while we're STILL trying to suspend (the EPD
+                        // discharge timer can hold suspend off for ~30s) means
+                        // "never mind" — wake straight back to the page rather
+                        // than making the user wait out the timer to re-press.
+                        if p.drain_pressed() {
+                            eprintln!("muse: sleep cancelled by second press");
                             break 'sleeping;
                         }
                     }
@@ -647,8 +782,18 @@ fn run() -> std::io::Result<()> {
                         if !pen_down {
                             start_new_writing(
                                 &mut surf, &disp, &font, &mut nb, &mut live_snapshot,
-                                &mut fresh_page_pending, &mut live_bottom,
+                                &mut live_bottom,
                             );
+                            // First stroke of a fresh question → snapshot the
+                            // clean page so the whole turn can be undone later.
+                            if user_ink.is_empty() {
+                                pending_restore = Some(TurnCheckpoint {
+                                    fb: surf.copy_rect(0, 0, surf.w, SCREEN_H),
+                                    leaf_count: nb.leaf_count(),
+                                    live_bottom,
+                                    turn_id: 0,
+                                });
+                            }
                         }
                         pen_down = true;
                         let d = match s.tool {
@@ -689,8 +834,16 @@ fn run() -> std::io::Result<()> {
                         if !pen_down {
                             start_new_writing(
                                 &mut surf, &disp, &font, &mut nb, &mut live_snapshot,
-                                &mut fresh_page_pending, &mut live_bottom,
+                                &mut live_bottom,
                             );
+                            if user_ink.is_empty() {
+                                pending_restore = Some(TurnCheckpoint {
+                                    fb: surf.copy_rect(0, 0, surf.w, SCREEN_H),
+                                    leaf_count: nb.leaf_count(),
+                                    live_bottom,
+                                    turn_id: 0,
+                                });
+                            }
                         }
                         pen_down = true;
                         let r = 2 + ev.d.clamp(0, 100) / 45;
@@ -752,10 +905,14 @@ fn run() -> std::io::Result<()> {
                         let y = (user_ink.bbox.y1 + 90).min(SCREEN_H as i32 - 400);
                         let plan = plan_reply(&font, &oracle_excuse("no oracle"), Some(y));
                         State::Replying { plan, next: Instant::now(), rx: None }
+                    } else if let Err(e) = user_ink.to_png(&surf, PNG_PATH) {
+                        // Rasterize failed → abort with an excuse rather than
+                        // asking the model about a stale/previous page image.
+                        eprintln!("muse: rasterize failed: {e}");
+                        let y = (user_ink.bbox.y1 + 90).min(SCREEN_H as i32 - 400);
+                        let plan = plan_reply(&font, &oracle_excuse("couldn't read the page"), Some(y));
+                        State::Replying { plan, next: Instant::now(), rx: None }
                     } else {
-                        if let Err(e) = user_ink.to_png(&surf, PNG_PATH) {
-                            eprintln!("muse: rasterize failed: {e}");
-                        }
                         // Remember this page: strokes now (they're cleared
                         // after the drink), transcript/reply as they stream.
                         turn_id = std::time::SystemTime::now()
@@ -766,17 +923,17 @@ fn run() -> std::io::Result<()> {
                         turn_reply.clear();
                         turn_transcript = None;
                         turn_failed = false;
+                        turn_retries = 0;
+                        turn_cancel = Arc::new(AtomicBool::new(false));
                         // Ask NOW: the model streams while the diary drinks the
                         // ink, hiding most of the reply latency in the animation.
                         let (tx, rx) = mpsc::channel();
                         if let Some(ref o) = oracle {
-                            o.ask(PNG_PATH, &build_ctx(&store, conv_start), tx);
+                            o.ask(PNG_PATH, &build_ctx(&store, conv_start), tx, Arc::clone(&turn_cancel));
                         }
-                        // Both backends read the page before ask() returns; the
-                        // writer's words don't need to sit on disk afterwards.
-                        if std::env::var_os("MUSE_KEEP_PAGE").is_none() {
-                            let _ = std::fs::remove_file(PNG_PATH);
-                        }
+                        // The page image is kept on disk (overwritten next turn)
+                        // so an auto-retry after a transient failure can re-send
+                        // it; it's removed once the turn finally completes.
                         // Notebook: KEEP the writing on screen (no drink/erase).
                         // The reply goes just below the writing, in place.
                         reply_y0 = (user_ink.bbox.y1 + 48).min(SCREEN_H as i32 - 200);
@@ -785,6 +942,7 @@ fn run() -> std::io::Result<()> {
                         reveal_y = reply_y0;
                         revealed_blocks = 0;
                         reveal_next = Instant::now();
+                        reveal_color = false;
                         turn_first_page = nb.leaf_count();
                         State::Thinking { rx, pulse: Instant::now(), blot_on: false, since: Instant::now() }
                     }
@@ -809,18 +967,40 @@ fn run() -> std::io::Result<()> {
                 }
             }
 
-            State::Thinking { rx, pulse, blot_on, since } => {
+            State::Thinking { mut rx, pulse, blot_on, mut since } => {
                 // Stream: accumulate chunks, lay out each reply block the moment
                 // it's finished, and ink the queued lines at the streaming pace —
                 // so the answer appears progressively as the model generates it.
                 let mut complete = false;
                 loop {
                     match rx.try_recv() {
-                        Ok(Ok(Event::Ink(t))) => turn_reply.push_str(&t),
+                        Ok(Ok(Event::Ink(t))) => {
+                            turn_reply.push_str(&t);
+                            // Activity → reset patience. ORACLE_PATIENCE is now an
+                            // INACTIVITY timeout, so a long thinking-model reply
+                            // that keeps streaming is never cut off mid-answer.
+                            since = Instant::now();
+                        }
                         Ok(Ok(Event::Transcript(t))) => turn_transcript = Some(t),
                         Ok(Ok(Event::Show(_))) => {}
                         Ok(Err(e)) => {
                             eprintln!("muse: oracle failed: {e}");
+                            // Nothing inked yet + retries left → silently re-send
+                            // the same page on a fresh stream, riding over a
+                            // transient network/upstream blip. The thinking dot
+                            // keeps pulsing, so the wait looks seamless. Only give
+                            // up (show the excuse) once retries are exhausted.
+                            if turn_reply.trim().is_empty() && turn_retries < MAX_TURN_RETRIES {
+                                turn_retries += 1;
+                                eprintln!("muse: auto-retry {turn_retries}/{MAX_TURN_RETRIES}");
+                                let (tx2, rx2) = mpsc::channel();
+                                if let Some(ref o) = oracle {
+                                    o.ask(PNG_PATH, &build_ctx(&store, conv_start), tx2, Arc::clone(&turn_cancel));
+                                }
+                                rx = rx2;
+                                since = Instant::now();
+                                continue;
+                            }
                             turn_failed = true;
                             if turn_reply.trim().is_empty() {
                                 turn_reply = oracle_excuse(&e);
@@ -830,6 +1010,20 @@ fn run() -> std::io::Result<()> {
                         }
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
+                            // Stream ended with nothing inked → a silent failure;
+                            // retry it exactly like an explicit error. With any
+                            // content, this is the normal end-of-reply.
+                            if turn_reply.trim().is_empty() && turn_retries < MAX_TURN_RETRIES {
+                                turn_retries += 1;
+                                eprintln!("muse: auto-retry {turn_retries}/{MAX_TURN_RETRIES} (silent)");
+                                let (tx2, rx2) = mpsc::channel();
+                                if let Some(ref o) = oracle {
+                                    o.ask(PNG_PATH, &build_ctx(&store, conv_start), tx2, Arc::clone(&turn_cancel));
+                                }
+                                rx = rx2;
+                                since = Instant::now();
+                                continue;
+                            }
                             complete = true;
                             break;
                         }
@@ -878,18 +1072,29 @@ fn run() -> std::io::Result<()> {
                         }
                         let tl = reveal_q.remove(0);
                         reveal_y += tl.top_gap;
-                        if reveal_y + tl.line.height as i32 > SCREEN_H as i32 - 40 {
+                        if reveal_y + tl.line.height as i32 > SCREEN_H as i32 - PAGE_FULL_MARGIN {
+                            // Page full: save it and continue on a fresh one. We
+                            // do NOT refresh the panel — overflow pages are built
+                            // silently in the framebuffer so the reader stays on
+                            // the first page (their question) and never watches
+                            // the answer flip through pages being written.
                             let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
                             nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
                             surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
                             let lbl = page_label(&nb, true);
                             ui::draw_bar(&mut surf, &font, Some(&lbl));
-                            disp.full_refresh(surf.w, surf.h);
                             reveal_y = ui::CONTENT_TOP;
                         }
                         typeset::draw_line(&mut surf, &tl, reveal_y);
-                        let uw = tl.line.width as i32 + 16; // include the code rule
-                        disp.update((tl.x - 12).max(0), reveal_y, uw, tl.line.height as i32, true);
+                        if tl.heading || tl.code || !tl.tokens.is_empty() {
+                            reveal_color = true; // this reply has color to commit
+                        }
+                        // Only paint to the panel while we're still on the
+                        // reader's first page; overflow pages stay off-screen.
+                        if nb.leaf_count() == turn_first_page {
+                            let uw = tl.line.width as i32 + 16; // include the code rule
+                            disp.update((tl.x - 12).max(0), reveal_y, uw, tl.line.height as i32, true);
+                        }
                         reveal_y += typeset::advance(&tl.line);
                     }
                     reveal_next = Instant::now() + Duration::from_millis(ms.max(1));
@@ -910,11 +1115,21 @@ fn run() -> std::io::Result<()> {
                         }
                     }
                     turn_strokes = Vec::new();
+                    // This exchange is now the undo point: pair the pre-question
+                    // snapshot with the saved turn id so Undo can roll back the
+                    // whole question + answer.
+                    if let Some(mut cp) = pending_restore.take() {
+                        cp.turn_id = turn_id;
+                        undo_turn = Some(cp);
+                    }
+                    // Turn is finished for good — drop the page image kept for retries.
+                    if std::env::var_os("MUSE_KEEP_PAGE").is_none() {
+                        let _ = std::fs::remove_file(PNG_PATH);
+                    }
                     live_bottom = reveal_y.max(reply_y0);
-                    // Keep stacking on the SAME page (true continuation). Only
-                    // turn to a fresh page when there's genuinely no room left to
-                    // write another line — otherwise follow-ups stay together.
-                    fresh_page_pending = live_bottom > SCREEN_H as i32 - 140;
+                    // The answer stays put (true continuation). Whether the NEXT
+                    // stroke turns the page is decided later, at pen-down, from
+                    // this live_bottom (see start_new_writing) — no stale latch.
                     // If the answer spanned multiple pages, snap back to its
                     // FIRST page (your question + the start of the answer) so you
                     // read top-to-bottom. The last (partial) page becomes the
@@ -923,6 +1138,12 @@ fn run() -> std::io::Result<()> {
                         live_snapshot = Some(surf.copy_rect(0, 0, surf.w, SCREEN_H));
                         nb.set_page(turn_first_page as i32);
                         show_page(&mut surf, &disp, &font, &nb);
+                    }
+                    // Develop the real colors: a single slow color swap over the
+                    // page now on screen (headings blue, code syntax-colored).
+                    // The fast streaming pass left them as grays; this reveals them.
+                    if reveal_color {
+                        disp.color_refresh(surf.w, surf.h);
                     }
                     State::Listening { last_pen: None }
                 } else if reveal_y == reply_y0 && reveal_q.is_empty() && pulse.elapsed() >= Duration::from_millis(500) {
@@ -945,9 +1166,9 @@ fn run() -> std::io::Result<()> {
                     State::Revealing { lines, idx, y, next }
                 } else if idx >= lines.len() {
                     // Done: the answer stays on the page (smooth continuation).
-                    // Only mark a fresh page if this page is now genuinely full.
+                    // The next-stroke page-turn is decided at pen-down from
+                    // live_bottom (see start_new_writing) — no stale latch.
                     live_bottom = y;
-                    fresh_page_pending = live_bottom > SCREEN_H as i32 - 380;
                     turn_strokes = Vec::new();
                     State::Listening { last_pen: None }
                 } else {
@@ -960,7 +1181,7 @@ fn run() -> std::io::Result<()> {
                         }
                         let tl = &lines[idx];
                         y += tl.top_gap;
-                        if y + tl.line.height as i32 > SCREEN_H as i32 - 40 {
+                        if y + tl.line.height as i32 > SCREEN_H as i32 - PAGE_FULL_MARGIN {
                             // Page full mid-reveal: save it, continue on a fresh page.
                             let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
                             nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
@@ -1054,18 +1275,21 @@ fn run() -> std::io::Result<()> {
                             }
                         }
                         turn_strokes = Vec::new();
-                        // Live-page management: the turn's content stays in place
-                        // (no wipe, no overwrite). When the page is nearly full,
-                        // capture the WHOLE page into the notebook and turn to a
-                        // fresh blank page so the next turn has room.
-                        live_bottom = (plan.region.y1 + 40).min(SCREEN_H as i32);
-                        if live_bottom > SCREEN_H as i32 - 500 {
-                            let bytes = surf.copy_rect(0, 0, surf.w, SCREEN_H);
-                            nb.push(transcript::Kind::Reply, SCREEN_H as i32, bytes);
-                            surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
-                            disp.full_refresh(surf.w, surf.h);
-                            live_bottom = 60;
+                        // Release the pre-question snapshot (so its ~14 MB isn't
+                        // leaked) and make this exchange undoable like the streamed
+                        // path. turn_id = 0: the excuse path saved nothing to
+                        // memory, so Undo just rolls back the page, not a record.
+                        if let Some(mut cp) = pending_restore.take() {
+                            cp.turn_id = 0;
+                            undo_turn = Some(cp);
                         }
+                        // The excuse/answer stays in place. Whether the NEXT stroke
+                        // turns the page is decided later at pen-down from this
+                        // live_bottom (start_new_writing, 80px margin) — exactly
+                        // like the streamed path. NO eager turn here: the old
+                        // `> SCREEN_H - 500` version created a fresh page at
+                        // completion, stranding up to 500px of usable space.
+                        live_bottom = (plan.region.y1 + 40).min(SCREEN_H as i32);
                         State::Listening { last_pen: None }
                     } else {
                         State::Replying { plan, next: Instant::now() + Duration::from_millis(14), rx }
@@ -1184,7 +1408,10 @@ fn run() -> std::io::Result<()> {
         };
 
         stylus_tapped = false;
-        std::thread::sleep(Duration::from_millis(2));
+        // Back off the poll rate when fully idle (no writing, no animation) to
+        // save battery on this e-ink device; stay snappy while inking/streaming.
+        let idle_now = matches!(state, State::Listening { .. }) && !pen_down && user_ink.is_empty();
+        std::thread::sleep(Duration::from_millis(if idle_now { 12 } else { 2 }));
     }
 
     eprintln!("muse: the diary closes");
@@ -1236,7 +1463,6 @@ fn start_new_writing(
     font: &FontRef,
     nb: &mut notebook::Notebook,
     live_snapshot: &mut Option<Vec<u8>>,
-    fresh_page_pending: &mut bool,
     live_bottom: &mut i32,
 ) {
     if let Some(snap) = live_snapshot.take() {
@@ -1246,7 +1472,11 @@ fn start_new_writing(
         ui::draw_bar(surf, font, Some(&lbl));
         disp.full_refresh(surf.w, surf.h);
     }
-    if *fresh_page_pending {
+    // Decide whether to turn the page HERE, from the live page's real content
+    // bottom — not a latch set earlier (which went stale while you read and
+    // fired even with room left). Only turn when there's genuinely no room for
+    // another line; otherwise the stroke continues on the current page.
+    if *live_bottom > SCREEN_H as i32 - PAGE_FULL_MARGIN {
         let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
         nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
         surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
@@ -1254,7 +1484,6 @@ fn start_new_writing(
         let lbl = page_label(nb, true);
         ui::draw_bar(surf, font, Some(&lbl));
         disp.full_refresh(surf.w, surf.h);
-        *fresh_page_pending = false;
         *live_bottom = ui::CONTENT_TOP;
     }
 }
@@ -1298,12 +1527,33 @@ fn reopen_session(
     let max_w = SCREEN_W as i32 - 2 * MARGIN_X;
     let bottom = SCREEN_H as i32 - 40;
     let mut y = ui::CONTENT_TOP;
+    // The reader's own words get a distinct "ink" color + a drawn pencil marker
+    // in the left gutter, so it's clear which turns are theirs vs Muse's.
+    let you = {
+        let t = crate::theme::theme();
+        t.on(t.you)
+    };
     for (q, reply) in turns {
-        let q_blocks = markdown::parse(&format!("## {}", q.trim()));
-        let r_blocks = markdown::parse(reply.trim());
-        let mut lines = typeset::layout(&q_blocks, font, mono, reply_px(), MARGIN_X, max_w);
-        lines.extend(typeset::layout(&r_blocks, font, mono, reply_px(), MARGIN_X, max_w));
-        for tl in &lines {
+        let q_lines = typeset::speaker_line(font, q.trim(), reply_px(), MARGIN_X, max_w, 0);
+        let r_lines = typeset::layout(&markdown::parse(reply.trim()), font, mono, reply_px(), MARGIN_X, max_w);
+        for (i, tl) in q_lines.iter().enumerate() {
+            y += tl.top_gap;
+            if y + tl.line.height as i32 > bottom {
+                let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+                nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
+                surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+                let lbl = page_label(nb, true);
+                ui::draw_bar(surf, font, Some(&lbl));
+                y = ui::CONTENT_TOP;
+            }
+            if i == 0 {
+                // Pencil marker beside the question's first line (left gutter).
+                ui::draw_pencil(surf, 44, y, (tl.line.height as i32).min(60), you);
+            }
+            typeset::draw_line(surf, tl, y);
+            y += typeset::advance(&tl.line);
+        }
+        for tl in &r_lines {
             y += tl.top_gap;
             if y + tl.line.height as i32 > bottom {
                 let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
