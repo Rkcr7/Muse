@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 SDK=~/rm-sdk-3.26
-ENV=$(ls $SDK/environment-setup-* | head -n1)
+ENV=$(ls "$SDK"/environment-setup-* | head -n1)
 # The SDK env script sets CC/CXX with target flags and $SDKTARGETSYSROOT.
 # It refuses to load when LD_LIBRARY_PATH is set.
 unset LD_LIBRARY_PATH
@@ -21,7 +21,8 @@ QTINC="$SDKTARGETSYSROOT/usr/include"
 
 # libquill.so: epfb-re shim (QImage constructor interposition) + C ABI.
 # Must be FIRST on consumers' link lines so its interposed symbols win.
-$CXX -fPIC -shared -O2 \
+# -s strips symbols at link time — this is the .so we ship, so keep it small.
+$CXX -fPIC -shared -O2 -s \
     -I "$QTINC" -I "$QTINC/QtCore" -I "$QTINC/QtGui" \
     src/epfb.cpp src/quill_c.cpp \
     -L vendor -lqsgepaper \

@@ -13,6 +13,9 @@ mkdir -p dist/muse
 install -m 755 "$BIN" dist/muse/muse
 install -m 755 ../quill/build/libquill.so dist/muse/
 install -m 755 scripts/appload-launch.sh scripts/muse-takeover.sh dist/muse/
+# The dev host is Windows (Git Bash); a CRLF-terminated shebang (`#!/bin/sh\r`)
+# is rejected by the device kernel. Strip any CR the checkout introduced.
+sed -i 's/\r$//' dist/muse/*.sh 2>/dev/null || true
 install -m 644 external.manifest.json icon.png oracle.env.example settings.schema.json dist/muse/
 # Selectable reply fonts (MUSE_REPLY_FONT); the built-in default is embedded in
 # the binary, these are the extra choices the config UI offers.

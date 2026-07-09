@@ -20,4 +20,10 @@ takeover = []
 
 [profile.release]
 strip = true
-lto = true
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+# Safe: muse owns the process and no C++→Rust unwinding crosses the FFI, so a
+# panic aborting immediately (smaller, faster binary) loses nothing. Do NOT copy
+# this into [profile.test]/[profile.dev] — the test harness needs unwinding.
+panic = "abort"

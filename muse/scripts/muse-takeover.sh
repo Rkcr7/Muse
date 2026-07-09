@@ -4,6 +4,10 @@
 #
 # Exit the diary: power button, 5-finger tap, or SIGTERM. Escape hatch if
 # anything wedges: ssh rm 'systemctl start xochitl'.
+#
+# NOTE: no `set -e` on purpose — a mid-script failure must still fall through to
+# the EXIT trap that restores xochitl. `set -u` (catch unset vars) is safe.
+set -u
 
 restore() {
     rm -f /tmp/epframebuffer.lock
@@ -34,7 +38,7 @@ fi
 rm -f /tmp/epframebuffer.lock      # stale EPD lock blocks the engine
 [ -z "${REMAGIC_SESSION:-}" ] && sleep 1
 
-cd "$HERE"
+cd "$HERE" || { echo "muse: cannot cd to $HERE" >&2; exit 1; }
 # libquill.so ships in this bundle; libqsgepaper.so (reMarkable's proprietary
 # engine) comes from the device's own scenegraph plugin dir. We search the
 # bundle first, then a standalone /home/root/quill install, then the plugin dir.

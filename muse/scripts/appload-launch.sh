@@ -15,5 +15,15 @@ systemctl is-active --quiet muse-takeover && exit 0
 systemd-run --unit=muse-takeover --collect \
     --property="ExecStopPost=-/bin/systemctl start xochitl" \
     /bin/bash "$HERE/muse-takeover.sh" \
-  || systemd-run --unit=muse-takeover --collect /bin/bash "$HERE/muse-takeover.sh"
+  || {
+        # Older systemd rejected ExecStopPost. Launch plainly, then arm a tiny
+        # companion unit as the crash net the in-script trap can't be: it waits
+        # for muse-takeover to stop (including SIGKILL/OOM, which the trap never
+        # sees) and starts xochitl, so the tablet never stays UI-less. The
+        # leading sleep lets muse-takeover register before we poll; `systemctl
+        # start` on an already-running xochitl is a harmless no-op.
+        systemd-run --unit=muse-takeover --collect /bin/bash "$HERE/muse-takeover.sh"
+        systemd-run --unit=muse-restore-xochitl --collect /bin/sh -c \
+            'sleep 3; while systemctl is-active --quiet muse-takeover; do sleep 2; done; systemctl start xochitl'
+    }
 exit 0
