@@ -28,6 +28,20 @@ pub const BLACK: u16 = 0x0000;
 /// Old ink: how the diary writes its memories (a readable e-ink gray).
 pub const FADED: u16 = 0x7BCF;
 
+// Colors (RGB565) for the Gallery 3 color panel — used by the color-commit
+// render for headings and code syntax. FULLY saturated so the color pigment
+// develops brightly on white e-paper (half-bright values render washed-out).
+pub const BLUE: u16 = 0x001F; // headings (h1), links
+pub const RED: u16 = 0xF800; // keywords (bright red)
+pub const GREEN: u16 = 0x07E0; // strings (bright green)
+pub const ORANGE: u16 = 0xFD20; // numbers, list bullets (bright orange)
+pub const PURPLE: u16 = 0xF81F; // function names, h2 (bright magenta)
+pub const TEAL: u16 = 0x0567; // comments, code rule (saturated teal)
+pub const INDIGO: u16 = 0x780F; // h3, inline code (deep violet)
+pub const CRIMSON: u16 = 0xF80D; // bold emphasis (hot pink-red)
+pub const BULLET: u16 = 0x001F; // list markers (vivid blue — brightest on panel)
+pub const SEPIA: u16 = 0x8A22; // the reader's own words (warm ink brown, distinct)
+
 #[inline]
 fn expand565(c: u16) -> (u8, u8, u8) {
     let r = ((c >> 11) & 0x1f) as u32;
@@ -104,9 +118,126 @@ impl Surface {
     pub fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: u16) {
         let x1 = (x + w).min(self.w);
         let y1 = (y + h).min(self.h);
-        for row in y..y1 {
-            for col in x..x1 {
-                self.put_px(col as i32, row as i32, c);
+        if x >= x1 || y >= y1 {
+            return;
+        }
+        // Hoist the format branch + color conversion out of the pixel loops and
+        // write directly into each row (no per-pixel bounds check — clamped).
+        let (stride, fmt) = (self.stride, self.fmt);
+        let buf = self.buf();
+        match fmt {
+            PixFmt::Rgb565 => {
+                let (lo, hi) = ((c & 0xff) as u8, (c >> 8) as u8);
+                for row in y..y1 {
+                    let base = row * stride;
+                    for col in x..x1 {
+                        let i = base + col * 2;
+                        buf[i] = lo;
+                        buf[i + 1] = hi;
+                    }
+                }
+            }
+            PixFmt::Rgb32 => {
+                let (r, g, bl) = expand565(c);
+                for row in y..y1 {
+                    let base = row * stride;
+                    for col in x..x1 {
+                        let i = base + col * 4;
+                        buf[i] = bl;
+                        buf[i + 1] = g;
+                        buf[i + 2] = r;
+                        buf[i + 3] = 0xFF;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Blit a 1-byte-per-pixel coverage mask (`true` = inked) at (x, y) in one
+    /// color; `embolden` double-strikes one pixel right (synthetic bold). Clips
+    /// to the surface, borrows the buffer once, and hoists the pixel-format
+    /// branch and color conversion out of the loop — the hot path for all text.
+    pub fn blit_mask(
+        &mut self,
+        mask: &[bool],
+        mw: usize,
+        mh: usize,
+        x: i32,
+        y: i32,
+        color: u16,
+        embolden: bool,
+    ) {
+        if mw == 0 || mh == 0 {
+            return;
+        }
+        let (sw, sh) = (self.w as i32, self.h as i32);
+        let stride = self.stride;
+        match self.fmt {
+            PixFmt::Rgb565 => {
+                let (lo, hi) = ((color & 0xff) as u8, (color >> 8) as u8);
+                let buf = self.buf();
+                for row in 0..mh {
+                    let py = y + row as i32;
+                    if py < 0 || py >= sh {
+                        continue;
+                    }
+                    let base = py as usize * stride;
+                    let mrow = row * mw;
+                    for col in 0..mw {
+                        if !mask[mrow + col] {
+                            continue;
+                        }
+                        let px = x + col as i32;
+                        if px >= 0 && px < sw {
+                            let i = base + px as usize * 2;
+                            buf[i] = lo;
+                            buf[i + 1] = hi;
+                        }
+                        if embolden {
+                            let e = px + 1;
+                            if e >= 0 && e < sw {
+                                let i = base + e as usize * 2;
+                                buf[i] = lo;
+                                buf[i + 1] = hi;
+                            }
+                        }
+                    }
+                }
+            }
+            PixFmt::Rgb32 => {
+                let (r, g, bl) = expand565(color);
+                let buf = self.buf();
+                for row in 0..mh {
+                    let py = y + row as i32;
+                    if py < 0 || py >= sh {
+                        continue;
+                    }
+                    let base = py as usize * stride;
+                    let mrow = row * mw;
+                    for col in 0..mw {
+                        if !mask[mrow + col] {
+                            continue;
+                        }
+                        let px = x + col as i32;
+                        if px >= 0 && px < sw {
+                            let i = base + px as usize * 4;
+                            buf[i] = bl;
+                            buf[i + 1] = g;
+                            buf[i + 2] = r;
+                            buf[i + 3] = 0xFF;
+                        }
+                        if embolden {
+                            let e = px + 1;
+                            if e >= 0 && e < sw {
+                                let i = base + e as usize * 4;
+                                buf[i] = bl;
+                                buf[i + 1] = g;
+                                buf[i + 2] = r;
+                                buf[i + 3] = 0xFF;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -162,8 +293,16 @@ impl Surface {
     /// Put back bytes captured by `copy_rect` with the same geometry.
     pub fn paste_rect(&mut self, x: usize, y: usize, w: usize, h: usize, data: &[u8]) {
         let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
+        if x >= x1 || y >= y1 {
+            return;
+        }
         let (bpp, stride) = (self.bpp(), self.stride);
         let row_len = (x1 - x) * bpp;
+        // Refuse a geometry mismatch rather than panic/corrupt: `data` must hold
+        // at least one full row per destination row.
+        if data.len() < (y1 - y) * row_len {
+            return;
+        }
         let b = self.buf();
         for (i, row) in (y..y1).enumerate() {
             let s = row * stride + x * bpp;

@@ -104,6 +104,37 @@ impl Ink {
         self.last_erase = None;
     }
 
+    /// Undo the most recent stroke (or the in-progress one if a stroke is being
+    /// drawn), whitening just that stroke's own path so surrounding content is
+    /// left intact. Returns the dirty rect to refresh, or None if there is
+    /// nothing left to undo.
+    pub fn undo(&mut self, surf: &mut Surface) -> Option<BBox> {
+        let stroke = if !self.current.is_empty() {
+            std::mem::take(&mut self.current)
+        } else {
+            self.strokes.pop()?
+        };
+        let mut dirty = BBox::empty();
+        let mut prev: Option<(i32, i32, i32)> = None;
+        for &(x, y, r) in &stroke {
+            let rr = r + 2; // a touch wider than the ink so nothing is left behind
+            match prev {
+                Some((px, py, pr)) => surf.brush_line(px, py, x, y, rr.max(pr + 2), WHITE),
+                None => surf.stamp(x, y, rr, WHITE),
+            }
+            dirty.add(x, y, rr + 1);
+            prev = Some((x, y, r));
+        }
+        // Recompute the ink bbox from the surviving strokes.
+        self.bbox = BBox::empty();
+        for st in &self.strokes {
+            for &(px, py, pr) in st {
+                self.bbox.add(px, py, pr + 2);
+            }
+        }
+        Some(dirty)
+    }
+
     /// Rasterize the ink region to a grayscale PNG for the oracle.
     /// Crops to the ink bounding box and box-downscales so the long side stays
     /// ≤ 800px (at least 2x): the model reads handwriting fine at that scale,

@@ -27,8 +27,9 @@ impl Span {
 pub enum Block {
     Heading { level: u8, spans: Vec<Span> },
     Paragraph { spans: Vec<Span> },
-    /// Verbatim code lines, indentation preserved, rendered monospace.
-    Code { lines: Vec<String> },
+    /// Verbatim code lines, indentation preserved, rendered monospace. `lang`
+    /// is the fence's info string (```python → Some("python")), if any.
+    Code { lang: Option<String>, lines: Vec<String> },
     /// A list item; `ordered` carries the number for "1." style, None for bullets.
     ListItem { ordered: Option<u32>, spans: Vec<Span> },
 }
@@ -45,6 +46,13 @@ pub fn parse(md: &str) -> Vec<Block> {
 
         if lt.starts_with("```") {
             flush_para(&mut blocks, &mut para);
+            // Info string after the fence (```python, ```rust …) → language tag.
+            let info = lt.trim_start_matches('`').trim();
+            let lang = info
+                .split_whitespace()
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             let mut code = Vec::new();
             for l in lines.by_ref() {
                 if l.trim_start().starts_with("```") {
@@ -52,10 +60,14 @@ pub fn parse(md: &str) -> Vec<Block> {
                 }
                 code.push(l.to_string());
             }
-            blocks.push(Block::Code { lines: code });
+            blocks.push(Block::Code { lang, lines: code });
         } else if let Some((level, rest)) = heading(lt) {
             flush_para(&mut blocks, &mut para);
             blocks.push(Block::Heading { level, spans: parse_inline(rest) });
+        } else if let Some(rest) = lt.strip_prefix("> ").or_else(|| lt.strip_prefix(">")) {
+            // Blockquote: the quote bar doesn't render here, so keep the text as
+            // an ordinary paragraph line rather than showing a literal '>'.
+            para.push(rest.to_string());
         } else if let Some((ordered, rest)) = list_item(lt) {
             flush_para(&mut blocks, &mut para);
             blocks.push(Block::ListItem { ordered, spans: parse_inline(rest) });
@@ -153,9 +165,38 @@ pub fn parse_inline(s: &str) -> Vec<Span> {
             bold = !bold;
             i += 2;
         } else if c == '*' || c == '_' {
-            push(&mut spans, &mut buf, bold, italic);
-            italic = !italic;
+            // Emphasis only at a flanking boundary: an opener must be followed
+            // by non-space, a closer preceded by non-space, and never inside a
+            // word — so `snake_case` and `2 * 3` stay literal.
+            let prev_alnum = i
+                .checked_sub(1)
+                .and_then(|j| ch.get(j))
+                .map_or(false, |c| c.is_alphanumeric());
+            let prev_ws = i
+                .checked_sub(1)
+                .and_then(|j| ch.get(j))
+                .map_or(true, |c| c.is_whitespace());
+            let next = ch.get(i + 1);
+            let next_ws = next.map_or(true, |c| c.is_whitespace());
+            let intraword = prev_alnum && next.map_or(false, |c| c.is_alphanumeric());
+            let can_toggle = !intraword && if italic { !prev_ws } else { !next_ws };
+            if can_toggle {
+                push(&mut spans, &mut buf, bold, italic);
+                italic = !italic;
+            } else {
+                buf.push(c);
+            }
             i += 1;
+        } else if c == '[' {
+            // Markdown link [text](url): keep the text (styled by the current
+            // bold/italic), drop the URL — links don't render on this panel.
+            if let Some((text, consumed)) = parse_link(&ch, i) {
+                buf.push_str(&text);
+                i += consumed;
+            } else {
+                buf.push('[');
+                i += 1;
+            }
         } else {
             buf.push(c);
             i += 1;
@@ -175,7 +216,136 @@ pub fn parse_inline(s: &str) -> Vec<Span> {
         }
         merged.push(s);
     }
+    // Convert any LaTeX / math Unicode the model slipped in (against the rules)
+    // into font-safe ASCII — but NEVER inside inline `code`, which is verbatim.
+    for s in &mut merged {
+        if !s.code {
+            s.text = sanitize_math(&s.text);
+        }
+    }
     merged
+}
+
+/// Turn LaTeX-isms and non-renderable math Unicode into font-safe ASCII, so math
+/// the model emits reads correctly instead of showing raw source like
+/// "$\rightarrow$" or a tofu "→". Prose only — the caller never runs this on code.
+pub fn sanitize_math(s: &str) -> String {
+    // Fast path: plain ASCII prose with no `\` or `$` needs nothing.
+    if s.is_ascii() && !s.contains('\\') && !s.contains('$') {
+        return s.to_string();
+    }
+    // 1. Drop LaTeX delimiters, keeping the inner content: \(..\), \[..\], and
+    //    $..$ / $$..$$ (the last only when the inner looks like math — contains a
+    //    backslash — so currency such as "$5" or "$5 and $6" is left untouched).
+    let t = s
+        .replace("\\(", "")
+        .replace("\\)", "")
+        .replace("\\[", "")
+        .replace("\\]", "");
+    let t = strip_dollar_math(&t);
+    // 2. Convert `\commands` and math-symbol Unicode to ASCII.
+    convert_math(&t)
+}
+
+/// Unwrap `$…$` / `$$…$$` only when the inner span contains a backslash (real
+/// math); leave lone/currency dollars alone.
+fn strip_dollar_math(s: &str) -> String {
+    let ch: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < ch.len() {
+        if ch[i] == '$' {
+            let dbl = ch.get(i + 1) == Some(&'$');
+            let start = if dbl { i + 2 } else { i + 1 };
+            let mut j = start;
+            while j < ch.len() && ch[j] != '$' {
+                j += 1;
+            }
+            if j < ch.len() {
+                let inner: String = ch[start..j].iter().collect();
+                if inner.contains('\\') {
+                    out.push_str(&inner);
+                    i = j + if dbl && ch.get(j + 1) == Some(&'$') { 2 } else { 1 };
+                    continue;
+                }
+            }
+            out.push('$');
+            i += 1;
+        } else {
+            out.push(ch[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Convert `\command` sequences and math-symbol Unicode to font-safe ASCII.
+/// Unknown `\foo` drops the backslash (keeps the word, still readable).
+fn convert_math(s: &str) -> String {
+    const CMD: &[(&str, &str)] = &[
+        ("longrightarrow", "-->"), ("rightarrow", "->"), ("Rightarrow", "=>"),
+        ("longleftarrow", "<--"), ("leftrightarrow", "<->"), ("Leftrightarrow", "<=>"),
+        ("leftarrow", "<-"), ("Leftarrow", "<="), ("implies", "=>"), ("iff", "<=>"),
+        ("to", "->"), ("gets", "<-"), ("mapsto", "->"),
+        ("leq", "<="), ("geq", ">="), ("neq", "!="), ("le", "<="), ("ge", ">="),
+        ("ne", "!="), ("times", "x"), ("cdot", "."), ("div", "/"), ("pm", "+/-"),
+        ("approx", "~"), ("equiv", "=="), ("ldots", "..."), ("cdots", "..."),
+        ("dots", "..."), ("infty", "inf"),
+    ];
+    let ch: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < ch.len() {
+        let c = ch[i];
+        if c == '\\' && ch.get(i + 1).map_or(false, |x| x.is_ascii_alphabetic()) {
+            let mut j = i + 1;
+            while j < ch.len() && ch[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            let name: String = ch[i + 1..j].iter().collect();
+            match CMD.iter().find(|(k, _)| *k == name) {
+                Some((_, v)) => out.push_str(v),
+                None => out.push_str(&name),
+            }
+            i = j;
+        } else {
+            match c {
+                '→' => out.push_str("->"),
+                '←' => out.push_str("<-"),
+                '↔' => out.push_str("<->"),
+                '⇒' => out.push_str("=>"),
+                '⇐' => out.push_str("<="),
+                '⇔' => out.push_str("<=>"),
+                '≤' => out.push_str("<="),
+                '≥' => out.push_str(">="),
+                '≠' => out.push_str("!="),
+                '≈' => out.push('~'),
+                '≡' => out.push_str("=="),
+                '×' => out.push('x'),
+                '÷' => out.push('/'),
+                '±' => out.push_str("+/-"),
+                '·' => out.push('.'),
+                _ => out.push(c),
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Parse a `[text](url)` link (or a bare `[text]`) whose `[` is at `start`.
+/// Returns (link text, number of chars consumed), or None if there's no
+/// closing `]`. The URL, when present, is skipped.
+fn parse_link(ch: &[char], start: usize) -> Option<(String, usize)> {
+    let close = ch[start + 1..].iter().position(|&c| c == ']')? + start + 1;
+    let text: String = ch[start + 1..close].iter().collect();
+    let mut end = close + 1;
+    if ch.get(end) == Some(&'(') {
+        if let Some(rel) = ch[end + 1..].iter().position(|&c| c == ')') {
+            end = end + 1 + rel + 1;
+        }
+    }
+    Some((text, end - start))
 }
 
 #[cfg(test)]
@@ -200,7 +370,51 @@ mod tests {
     fn fenced_code_is_verbatim() {
         let b = parse("intro\n```\ndef f(x):\n    return x\n```\nouttro");
         assert_eq!(b.len(), 3);
-        assert_eq!(b[1], Block::Code { lines: vec!["def f(x):".into(), "    return x".into()] });
+        assert_eq!(b[1], Block::Code { lang: None, lines: vec!["def f(x):".into(), "    return x".into()] });
+    }
+
+    #[test]
+    fn fenced_code_captures_language() {
+        let b = parse("```python\nx = 1\n```");
+        assert_eq!(b[0], Block::Code { lang: Some("python".into()), lines: vec!["x = 1".into()] });
+    }
+
+    #[test]
+    fn intraword_underscore_and_star_are_literal() {
+        // snake_case and "2 * 3" must NOT become italic.
+        let s = parse_inline("my_var_name and 2 * 3");
+        assert_eq!(s, vec![Span::plain("my_var_name and 2 * 3".into(), false, false)]);
+    }
+
+    #[test]
+    fn link_keeps_text_drops_url() {
+        let s = parse_inline("see [the docs](http://x.y) now");
+        assert_eq!(s, vec![Span::plain("see the docs now".into(), false, false)]);
+    }
+
+    #[test]
+    fn blockquote_marker_is_stripped() {
+        let b = parse("> quoted line");
+        assert!(matches!(&b[0], Block::Paragraph { spans } if spans[0].text == "quoted line"));
+    }
+
+    #[test]
+    fn latex_math_becomes_ascii() {
+        assert_eq!(sanitize_math("'r' == 'r' $\\rightarrow$ Match"), "'r' == 'r' -> Match");
+        assert_eq!(sanitize_math("if x \\leq 5 and y \\geq 3"), "if x <= 5 and y >= 3");
+        assert_eq!(sanitize_math("\\(a \\times b\\)"), "a x b");
+        assert_eq!(sanitize_math("left → right ← back"), "left -> right <- back");
+        // Currency (no backslash inside) is left untouched.
+        assert_eq!(sanitize_math("it costs $5 and $6"), "it costs $5 and $6");
+        // Plain prose is unchanged (fast path).
+        assert_eq!(sanitize_math("just normal words"), "just normal words");
+    }
+
+    #[test]
+    fn code_spans_are_not_sanitized() {
+        // A backslash escape inside inline `code` must survive verbatim.
+        let s = parse_inline("newline is `\\n` here");
+        assert!(s.iter().any(|sp| sp.code && sp.text == "\\n"));
     }
 
     #[test]

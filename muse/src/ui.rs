@@ -36,13 +36,33 @@ pub fn draw_scrubber(surf: &mut Surface, font: &FontRef, cur: i32, total: i32) {
     typeset::blit(surf, &lbl, w - 150, y0 + 10, BLACK, false);
 }
 
+/// A small pencil drawn with primitives (the handwriting fonts here have no
+/// reliable pencil glyph, so a drawn shape can't turn into a tofu box). Used to
+/// mark the reader's OWN words in the history view. Fits inside a `size`-tall
+/// box whose top-left is (x, y).
+pub fn draw_pencil(surf: &mut Surface, x: i32, y: i32, size: i32, color: u16) {
+    let s = size.max(12);
+    let r = (s / 8).max(2);
+    // Diagonal wooden body: writing tip (lower-left) → back (upper-right).
+    let (tx, ty) = (x + s / 6, y + s - s / 6);
+    let (bx, by) = (x + s - s / 6, y + s / 6);
+    surf.brush_line(tx, ty, bx, by, r, color);
+    // Graphite point: a small solid cap at the tip.
+    surf.stamp(tx, ty, r, color);
+}
+
 /// Tap-target regions the bar exposes, in screen pixels.
 pub struct BarHit {
+    pub undo: (i32, i32), // (x0, x1) of the "Undo" control
     pub new: (i32, i32),  // (x0, x1) of the "New" control
     pub menu: (i32, i32), // (x0, x1) of the settings control
 }
 
 impl BarHit {
+    /// Is (x, y) a tap on the "Undo" control?
+    pub fn hit_undo(&self, x: i32, y: i32) -> bool {
+        y >= 0 && y < BAR_H && x >= self.undo.0 && x <= self.undo.1
+    }
     /// Is (x, y) a tap on the "New conversation" control?
     pub fn hit_new(&self, x: i32, y: i32) -> bool {
         y >= 0 && y < BAR_H && x >= self.new.0 && x <= self.new.1
@@ -88,8 +108,15 @@ pub fn draw_bar(surf: &mut Surface, font: &FontRef, page_label: Option<&str>) ->
     let new_x0 = new_r - new.width as i32;
     typeset::blit(surf, &new, new_x0, 20, BLACK, false);
 
+    // "Undo" to the left of "+ New".
+    let undo = script::rasterize_line(font, "Undo", 44.0);
+    let undo_r = new_x0 - 40;
+    let undo_x0 = undo_r - undo.width as i32;
+    typeset::blit(surf, &undo, undo_x0, 20, BLACK, false);
+
     BarHit {
-        new: (new_x0 - 18, new_r + 10),
+        undo: (undo_x0 - 16, undo_r + 12),
+        new: (new_x0 - 16, new_r + 10),
         menu: (menu_x0 - 18, menu_r + 18),
     }
 }
@@ -98,6 +125,9 @@ pub fn draw_bar(surf: &mut Surface, font: &FontRef, page_label: Option<&str>) ->
 pub struct DrawerHits {
     /// (session id, y0, y1) for each visible chat row.
     pub rows: Vec<(u64, i32, i32)>,
+    /// Left edge (x) of the right-hand "Delete" hit zone: a tap on a row at or
+    /// past this x deletes that chat; to its left, the tap opens the chat.
+    pub del_x: i32,
     /// Tap region (y0, y1) of the "▴ Newer" control, when not on the first page.
     pub prev: Option<(i32, i32)>,
     /// Tap region (y0, y1) of the "▾ More" control, when more chats exist.
@@ -123,7 +153,7 @@ pub fn draw_drawer(
 
     let head = script::rasterize_line(font, "Chats", 52.0);
     typeset::blit(surf, &head, 44, top + 16, BLACK, true);
-    let hint = script::rasterize_line(font, "tap a chat to open  ·  tap right to close", 26.0);
+    let hint = script::rasterize_line(font, "tap to open  ·  Delete to remove  ·  tap right to close", 26.0);
     typeset::blit(surf, &hint, 46, top + 74, BLACK, false);
     surf.fill_rect(44, (top + 108) as usize, (panel_w - 88) as usize, 2, BLACK);
 
@@ -132,13 +162,24 @@ pub fn draw_drawer(
     let nav_h = 84; // reserve space at the bottom for the pager controls
     let per_page = (((sh - list_top - 20 - nav_h) / row_h).max(1)) as usize;
 
+    // Right-hand "Delete" affordance, right-aligned on every row. Its left edge
+    // (widened a little for an easy target) splits each row: tap right = delete,
+    // tap left = open.
+    let del = script::rasterize_line(font, "Delete", 30.0);
+    let del_left = panel_w - 40 - del.width as i32;
+    let del_x = del_left - 24;
+    // Keep long titles from colliding with the Delete label.
+    let title_max = (del_x - 56 - 16).max(120);
+
     let start = page * per_page;
     let mut y = list_top;
     let mut rows = Vec::new();
     for s in sessions.iter().skip(start).take(per_page) {
         let title = if s.title.trim().is_empty() { "(untitled)".to_string() } else { s.title.clone() };
-        let t = script::rasterize_line(font, &title, 40.0);
+        let t = script::rasterize_line(font, &clip_to(font, &title, 40.0, title_max), 40.0);
         typeset::blit(surf, &t, 56, y + 18, BLACK, false);
+        // The tappable "Delete", right-aligned.
+        typeset::blit(surf, &del, del_left, y + 26, BLACK, false);
         surf.fill_rect(44, (y + row_h - 1) as usize, (panel_w - 88) as usize, 1, BLACK);
         rows.push((s.id, y, y + row_h));
         y += row_h;
@@ -174,5 +215,21 @@ pub fn draw_drawer(
         }
     }
 
-    DrawerHits { rows, prev, next }
+    DrawerHits { rows, del_x, prev, next }
+}
+
+/// Truncate `text` (with a trailing ellipsis) so it renders within `max_w` px at
+/// size `px`. Used to keep long chat titles clear of the Delete label.
+fn clip_to(font: &FontRef, text: &str, px: f32, max_w: i32) -> String {
+    if script::measure(font, text, px) <= max_w as f32 {
+        return text.to_string();
+    }
+    let mut s = String::new();
+    for c in text.chars() {
+        if script::measure(font, &format!("{s}{c}…"), px) > max_w as f32 {
+            break;
+        }
+        s.push(c);
+    }
+    format!("{s}…")
 }
