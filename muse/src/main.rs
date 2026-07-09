@@ -68,13 +68,13 @@ const MAX_TURN_RETRIES: u32 = 2;
 /// rather than sleep. A lone press sleeps once this elapses.
 const DOUBLE_PRESS: Duration = Duration::from_millis(800);
 
-/// Reply text size in px. Config: MUSE_REPLY_PX (clamped 24..=200), default 96.
+/// Reply text size in px. Config: MUSE_REPLY_PX (clamped 24..=200), default 84.
 fn reply_px() -> f32 {
     std::env::var("MUSE_REPLY_PX")
         .ok()
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|&v| (24.0..=200.0).contains(&v))
-        .unwrap_or(96.0)
+        .unwrap_or(84.0)
 }
 
 /// Dissolve/fade animation length. Config: MUSE_FADE_STAGES (clamped 1..=40).
@@ -97,22 +97,23 @@ fn stream_ms() -> u64 {
         .unwrap_or(25)
 }
 
-/// Reply font bytes. Config: MUSE_REPLY_FONT = a .ttf filename shipped in the
+/// Reply font bytes. The default reply face is **Kalam** (a warm handwriting
+/// font shipped in `fonts/`). Config: MUSE_REPLY_FONT = any .ttf filename in the
 /// app dir (checked in `.` and `fonts/`, since the launcher cd's to the app
-/// dir). Falls back to the built-in Dancing Script if unset or unreadable.
+/// dir). Falls back to the built-in Dancing Script if neither is readable.
 fn load_font_bytes() -> Vec<u8> {
-    if let Ok(name) = std::env::var("MUSE_REPLY_FONT") {
-        let name = name.trim();
-        if !name.is_empty() {
-            for p in [name.to_string(), format!("fonts/{name}")] {
-                if let Ok(b) = std::fs::read(&p) {
-                    eprintln!("muse: reply font = {p}");
-                    return b;
-                }
-            }
-            eprintln!("muse: reply font {name:?} not found; using built-in Dancing Script");
+    let name = std::env::var("MUSE_REPLY_FONT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Kalam-Regular.ttf".to_string());
+    for p in [name.clone(), format!("fonts/{name}")] {
+        if let Ok(b) = std::fs::read(&p) {
+            eprintln!("muse: reply font = {p}");
+            return b;
         }
     }
+    eprintln!("muse: reply font {name:?} not found; using built-in Dancing Script");
     FONT_TTF.to_vec()
 }
 

@@ -67,8 +67,8 @@ impl Theme {
             bold: c("MUSE_COLOR_BOLD", CRIMSON),
             code_rule: c("MUSE_COLOR_CODE_RULE", TEAL),
             you: c("MUSE_COLOR_YOU", SEPIA),
-            bold_text: env_flag("MUSE_BOLD_TEXT"),
-            bold_tokens: env_flag("MUSE_BOLD_TOKENS"),
+            bold_text: env_flag_on("MUSE_BOLD_TEXT"),
+            bold_tokens: env_flag_on("MUSE_BOLD_TOKENS"),
             colors_on,
         }
     }
@@ -85,10 +85,20 @@ impl Theme {
 }
 
 /// True when the env var is set to an affirmative value.
+#[allow(dead_code)]
 fn env_flag(key: &str) -> bool {
     matches!(
         std::env::var(key).ok().as_deref(),
         Some("1") | Some("on") | Some("true") | Some("yes")
+    )
+}
+
+/// True UNLESS the env var is explicitly set to a negative value — i.e. the
+/// feature is ON by default and only an explicit off/0/false/no disables it.
+fn env_flag_on(key: &str) -> bool {
+    !matches!(
+        std::env::var(key).ok().as_deref(),
+        Some("0") | Some("off") | Some("false") | Some("no")
     )
 }
 

@@ -245,7 +245,22 @@ You give `remagic config muse` up to three things:
 2. **`MUSE_OPENAI_BASE`** — the endpoint URL — *only if you're not on OpenAI* (see the per-provider values below).
 3. **`MUSE_OPENAI_MODEL`** — the model id from the "Find model ids" page above.
 
-> **Tip:** a smaller, faster "flash / mini" vision model keeps the ink flowing quickly and costs little; reach for a bigger model only when you want deeper answers. Whatever you pick, confirm it lists **vision / image input** support.
+#### 👍 Recommended: Google Gemini Flash
+
+Gemini's Flash models are fast, cheap, genuinely smart, and see images well — a great fit for the pen-and-pause loop. Both use the OpenAI-compatible endpoint below and **medium** thinking:
+
+| Goal | `MUSE_OPENAI_MODEL` | `MUSE_OPENAI_REASONING` |
+|---|---|---|
+| **Balanced** — fast *and* intelligent (recommended) | `gemini-3.5-flash` | `medium` |
+| **Ultra-fast** — snappiest ink, lightest model | `gemini-3.1-flash-lite` | `medium` |
+
+```sh
+MUSE_OPENAI_BASE=https://generativelanguage.googleapis.com/v1beta/openai
+MUSE_OPENAI_MODEL=gemini-3.5-flash     # or gemini-3.1-flash-lite for ultra-fast
+MUSE_OPENAI_REASONING=medium
+```
+
+> **Tip:** a smaller "flash / mini / lite" vision model keeps the ink flowing quickly and costs little; reach for a bigger model only when you want deeper answers. Whatever you pick, confirm it lists **vision / image input** support.
 
 ### Model backend
 
@@ -262,9 +277,11 @@ You give `remagic config muse` up to three things:
 
 ```sh
 MUSE_OPENAI_BASE=https://generativelanguage.googleapis.com/v1beta/openai
-MUSE_OPENAI_MODEL=gemini-3.5-flash
-MUSE_OPENAI_REASONING=low
+MUSE_OPENAI_MODEL=gemini-3.5-flash     # balanced; gemini-3.1-flash-lite for ultra-fast
+MUSE_OPENAI_REASONING=medium
 ```
+
+See **[Recommended: Google Gemini Flash](#-recommended-google-gemini-flash)** above.
 </details>
 
 ### Appearance & behavior
@@ -273,8 +290,11 @@ MUSE_OPENAI_REASONING=low
 |---|---|---|
 | `MUSE_COLORS` | `on` | Color palette on, or plain black everywhere. |
 | `MUSE_DIAGRAMS` | `on` | Let Muse draw diagrams and tables, or reply in prose only. |
-| `MUSE_REPLY_FONT` | Dancing Script | Any `.ttf` in the app's `fonts/` folder. |
-| `MUSE_REPLY_PX` | `96` | Reply text size (24–200). |
+| `MUSE_REPLY_FONT` | `Kalam-Regular.ttf` | Reply handwriting face — any `.ttf` in the app's `fonts/` folder. |
+| `MUSE_REPLY_PX` | `84` | Reply text size (24–200). |
+| `MUSE_BOLD_TEXT` | `on` | Heavier, darker-reading body prose. |
+| `MUSE_BOLD_TOKENS` | `on` | Heavier, punchier syntax-colored code. |
+| `MUSE_STREAM_MS` | `25` | Per-line reveal delay as the reply inks in (0 = instant). |
 | `MUSE_MEMORY` | `on` | Remember finished pages on-device and carry recent ones into replies. |
 | `MUSE_EXTRA_INSTRUCTIONS` | — | Standing instructions ("always answer in Hindi", "be concise"). |
 
