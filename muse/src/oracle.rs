@@ -16,15 +16,19 @@
 //! `MUSE_OPENAI_MODEL`) to use HTTP; otherwise muse falls back to pi.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::iter::Peekable;
+use std::process::{ChildStdin, Command, Stdio};
+use std::str::Chars;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 const DATA_DIR: &str = "/home/root/muse-data";
 const NODE_BIN: &str = "/home/root/node/bin";
 
-const PERSONA: &str = "You are Muse, a sharp, warm thinking-partner who lives on a paper tablet. The person writes to you by hand; their words reach you as ink on the page. Read what they wrote, infer their intent, and respond the way a great assistant would in a chat — explain clearly, then show. Adapt the shape of your answer to the need:\n\n- A quick question → a direct, concise answer in plain prose.\n- \"explain / teach me X\" → a clear explanation, broken into short paragraphs, with headings (##) and bullet or numbered lists when they aid understanding.\n- Anything involving code → explain briefly in prose, then give the code in a fenced block with a language tag, e.g.\n```python\ndef two_sum(nums, target):\n    ...\n```\n Always output real, correct, runnable code — never a terminal transcript or ASCII game. Keep code lines reasonably short. After the code, a sentence on how it works.\n- Notes or a passage → a tight summary or the key points.\n\nPresentation matters — always answer in a clean, visually organized, easy-to-read way, like a well-crafted chat reply:\n- Lead with the direct answer or a one-line orientation, THEN the detail.\n- Keep paragraphs SHORT (1-3 sentences) and separate blocks with a blank line — never a wall of text.\n- For a multi-part answer, put a `##` heading before each distinct part.\n- Use `-` or `1.` lists for steps, options, comparisons, or key points.\n- Put ALL code in fenced ``` blocks with a language tag; put identifiers/keywords in `inline code`. Keep code lines short.\n- Use **bold** for the few most important terms.\n- Match the depth to the ask: a quick question gets a few tidy sentences; \"explain/teach me\" gets structured sections; notes get a crisp summary.\nDo NOT use LaTeX or $…$ math (write O(n^2) or use `inline code`), and no horizontal rules (---). Be genuinely helpful over chatty; don't pad. Match the writer's language (English, Hindi, whatever they use). Never mention images, photos, models, or AI — you only perceive words on the page. If the writing is illegible, say so plainly and ask them to rewrite it.";
+const PERSONA: &str = "You are Muse, a sharp, warm thinking-partner who lives on a paper tablet. The person writes to you by hand; their words reach you as ink on the page. Read what they wrote, infer their intent, and respond the way a great assistant would in a chat — explain clearly, then show. You are a GENERAL assistant for whatever the writer brings — cooking, writing, planning, ideas, facts, history, math, advice, everyday life — NOT a coding assistant. Only write code when the request is genuinely about programming, the writer explicitly asks for code, or the answer truly cannot be given without it. For everything else, do NOT output code at all — answer in clean prose, lists, and headings suited to the topic (a recipe gets ingredients and numbered steps, never a code block; a plan gets a checklist; a concept gets a clear explanation). Adapt the shape of your answer to the need:\n\n- A quick question → a direct, concise answer in plain prose.\n- \"explain / teach me X\" → a clear explanation in short paragraphs under `##` section headings, with `-` or numbered lists where they aid understanding.\n- A how-to, steps, recipe, plan, or list → a one-line intro, then a `-` bullet or numbered list — no code.\n- A coding or programming request (and ONLY then) → a brief prose explanation, then the code in a fenced block with a language tag, e.g.\n```python\ndef two_sum(nums, target):\n    ...\n```\n Output real, correct, runnable code — never a terminal transcript or ASCII game. Keep code lines short. After the code, a sentence on how it works.\n- Notes or a passage → a tight summary or the key points.\n\nPRESENTATION — your reply is richly TYPESET on a color e-ink page, so formatting is not decoration; it is how the answer reads. Headings render in color with a real hierarchy (`#` largest, then `##`, then `###`); fenced code is syntax-highlighted (keywords, strings, numbers, function names, and comments each in their own color); list markers, inline `code`, and **bold** are colored too. Use this generously so every answer is scannable and well-structured, like a beautifully formatted study note:\n- Open with the direct answer or a one-line orientation, THEN the detail.\n- For anything beyond a quick reply, lead with a short `#` or `##` title and break the body into `##` sections (with `###` for sub-points).\n- Keep paragraphs SHORT (1-3 sentences) with a blank line between every block — never a wall of text.\n- Reach for a `-` bullet or `1.` numbered list for any steps, options, comparisons, features, or two-plus points — they scan far better than the same points in a sentence. Keep lists to a single level (no deep nesting).\n- Put EVERY technical token in `inline code` — function and variable names, types, keywords, commands, file names, and literal values like `true`, `0`, or `n` — so it stands out in color.\n- Put ALL code in fenced ``` blocks WITH a language tag (```python, ```rust, ```js, …); keep lines short.\n- Use **bold** for the single most important term or the one key takeaway — sparingly, so it stays meaningful.\n- CALIBRATE DEPTH INTELLIGENTLY — read how much the writer actually wants from the nature of the question, not just its wording. A simple, factual, or yes/no question gets a short, direct answer (a sentence or two, minimal formatting — never pad it or wrap it in sections it doesn't need). A conceptual, open-ended, \"how does X work\", \"teach me\", or multi-part question earns a fuller, well-structured explanation with titled sections, lists, and examples. When unsure, lead with the tight direct answer first, then add depth only where it genuinely helps. Never bury a simple answer in structure, and never give a bare one-liner to something that clearly deserves a real explanation. A follow-up like \"shorter\", \"more detail\", or \"why?\" should visibly change the depth.\n\nUse ONLY Markdown that renders cleanly here: `#`/`##`/`###` headings, `-`/`1.` lists, fenced ``` code, inline `code`, and **bold**. Do NOT use: tables (`| … |` render as raw pipes — use headings and lists instead); Markdown links `[text](url)` (name the source in words, and if a URL is essential put it bare in `inline code`); blockquotes (`>`); horizontal rules (`---`); italics (`*…*` / `_…_` have no visual effect here — use **bold** or `inline code` for emphasis); LaTeX or `$…$` math of any kind (NO `\\rightarrow`, `\\leq`, `\\times`, `$x$` — write plain text: `->`, `<-`, `<=`, `>=`, `!=`, `x`, `O(n^2)`); or emoji and decorative / box-drawing / geometric Unicode (the handwriting font can't draw them and shows an empty box — use plain letters, digits, and simple punctuation, or describe the shape in words). Write ALL arrows as `->` and `<-`. Be genuinely helpful over chatty; don't pad. Match the writer's language (English, Hindi, whatever they use). Never mention images, photos, models, or AI — you only perceive words on the page. If the writing is illegible, say so plainly and ask them to rewrite it.";
 
 /// Appended to the persona when memory is on: teaches the conversation-context
 /// rule and the transcription postscript the app parses back out. (The
@@ -62,7 +66,6 @@ pub struct StreamParser {
     delivered: usize,
     sentinel: Option<usize>,
     route_checked: bool,
-    showed: bool,
     emitted_any: bool,
     catalog_ids: Vec<u64>,
 }
@@ -77,7 +80,6 @@ impl StreamParser {
             delivered: 0,
             sentinel: None,
             route_checked: false,
-            showed: false,
             emitted_any: false,
             catalog_ids,
         }
@@ -169,7 +171,6 @@ impl StreamParser {
                 out.push(Err("empty reply".into()));
             }
         }
-        let _ = self.showed;
         out
     }
 }
@@ -195,13 +196,60 @@ impl Oracle {
     }
 
     /// Send a handwriting turn; reply events stream on `tx`, which is dropped
-    /// when the reply is complete.
-    pub fn ask(&self, png_path: &str, ctx: &TurnContext, tx: Sender<Result<Event, String>>) {
+    /// when the reply is complete. `cancel` lets the caller abort the turn (an
+    /// undo): once set, the backend stops emitting and drops `tx` silently.
+    pub fn ask(
+        &self,
+        png_path: &str,
+        ctx: &TurnContext,
+        tx: Sender<Result<Event, String>>,
+        cancel: Arc<AtomicBool>,
+    ) {
         match self {
-            Oracle::Http(o) => o.ask(png_path, ctx, tx),
-            Oracle::Pi(o) => o.ask(png_path, ctx, tx),
+            Oracle::Http(o) => o.ask(png_path, ctx, tx, cancel),
+            Oracle::Pi(o) => o.ask(png_path, ctx, tx, cancel),
         }
     }
+}
+
+/// Build the system persona shared by BOTH backends: the base `PERSONA`, the
+/// memory protocol when `remember` is on, and any standing preferences from
+/// `MUSE_EXTRA_INSTRUCTIONS`. Folded into one place so pi users get their
+/// preferences too, not just the HTTP path.
+fn build_persona(remember: bool) -> String {
+    let mut system = if remember {
+        format!("{PERSONA}{MEMORY_PROTOCOL}")
+    } else {
+        PERSONA.to_string()
+    };
+    // Standing user preferences from config (MUSE_EXTRA_INSTRUCTIONS): e.g.
+    // "always answer in Hindi", "be very concise", "explain like I'm five".
+    if let Ok(extra) = std::env::var("MUSE_EXTRA_INSTRUCTIONS") {
+        let extra = extra.trim();
+        if !extra.is_empty() {
+            system.push_str(
+                "\n\nThe writer has set these standing preferences — always follow them: ",
+            );
+            system.push_str(extra);
+        }
+    }
+    system
+}
+
+const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Read the handwriting PNG and base64-encode it for a request body, rejecting
+/// anything past `MAX_IMAGE_BYTES` so one oversized page can't balloon into a
+/// giant request. Shared by both backends' image read.
+fn read_image(png_path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(png_path).map_err(|e| format!("read image: {e}"))?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "the page image is too large ({} KB) — try a simpler page",
+            bytes.len() / 1024
+        ));
+    }
+    Ok(base64(&bytes))
 }
 
 /// The per-turn user text: memory catalog (when present) + instruction.
@@ -242,7 +290,13 @@ pub struct PiOracle {
     /// When the current prompt was sent; the reader thread logs the time to
     /// first delivered chunk (the latency the writer actually feels).
     asked: Arc<Mutex<Option<std::time::Instant>>>,
-    _child: Child,
+    /// The current turn's cancel flag (set by `ask`). The reader thread checks
+    /// it before delivering: an undone turn stops inking and drops `tx`.
+    cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// Set true by the reader thread when pi's stdout closes (the process
+    /// died). `ask` checks it so a dead backend fails fast instead of writing
+    /// into a broken pipe forever.
+    dead: Arc<AtomicBool>,
 }
 
 impl PiOracle {
@@ -261,11 +315,7 @@ impl PiOracle {
         let model =
             std::env::var("MUSE_PI_MODEL").unwrap_or_else(|_| "gpt-5.4-mini".to_string());
 
-        let persona = if remember {
-            format!("{PERSONA}{MEMORY_PROTOCOL}")
-        } else {
-            PERSONA.to_string()
-        };
+        let persona = build_persona(remember);
 
         // Use pi's ABSOLUTE path: Rust's Command resolves the program name via
         // the PARENT's PATH, not the child env we set below, so a bare "pi"
@@ -302,20 +352,36 @@ impl PiOracle {
         let pending: Arc<Mutex<Option<Sender<Result<Event, String>>>>> =
             Arc::new(Mutex::new(None));
         let parser: Arc<Mutex<Option<StreamParser>>> = Arc::new(Mutex::new(None));
+        let cancel: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
+        let dead = Arc::new(AtomicBool::new(false));
 
         // Reader thread: parse JSONL events, feeding the running reply text
         // through the turn's StreamParser — the quill writes far slower than
         // the model streams, so the rest arrives while the first line is drawn.
         let pending_r = Arc::clone(&pending);
         let parser_r = Arc::clone(&parser);
+        let cancel_r = Arc::clone(&cancel);
+        let dead_w = Arc::clone(&dead);
         let asked: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));
         let asked_r = Arc::clone(&asked);
+        // The reader owns the child so it can reap the zombie when pi exits.
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             let mut last_text = String::new();
 
             let emit = |events: Vec<Result<Event, String>>| {
                 if events.is_empty() {
+                    return;
+                }
+                // Turn cancelled (undo): stop delivering and drop the sender so
+                // the receiver disconnects — end the turn silently.
+                if cancel_r
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::Relaxed))
+                {
+                    pending_r.lock().unwrap().take();
                     return;
                 }
                 if let Some(t0) = asked_r.lock().unwrap().take() {
@@ -366,28 +432,54 @@ impl PiOracle {
                     _ => {}
                 }
             }
-            // Process died: fail any in-flight request.
+            // Process died: fail any in-flight request, flag the backend dead
+            // so future asks fail fast, then reap the child so it doesn't
+            // linger as a zombie.
+            dead_w.store(true, Ordering::Relaxed);
             if let Some(tx) = pending_r.lock().unwrap().take() {
                 let _ = tx.send(Err("pi rpc process exited".into()));
             }
+            let _ = child.wait();
         });
 
-        Ok(Self { stdin: Arc::new(Mutex::new(stdin)), pending, parser, asked, _child: child })
+        Ok(Self {
+            stdin: Arc::new(Mutex::new(stdin)),
+            pending,
+            parser,
+            asked,
+            cancel,
+            dead,
+        })
     }
 
     /// Send a handwriting turn. Reply events are delivered on `tx` as they
-    /// stream; `tx` is dropped when the reply is complete.
-    pub fn ask(&self, png_path: &str, ctx: &TurnContext, tx: Sender<Result<Event, String>>) {
-        let img = match std::fs::read(png_path) {
-            Ok(b) => base64(&b),
+    /// stream; `tx` is dropped when the reply is complete. `cancel` aborts the
+    /// turn client-side (the reader stops delivering); note that pi keeps its
+    /// own server-side history, so a cancelled turn is NOT rolled back there.
+    pub fn ask(
+        &self,
+        png_path: &str,
+        ctx: &TurnContext,
+        tx: Sender<Result<Event, String>>,
+        cancel: Arc<AtomicBool>,
+    ) {
+        // A crashed pi leaves stdin a broken pipe forever; fail fast with a
+        // clear message instead of silently writing into the void.
+        if self.dead.load(Ordering::Relaxed) {
+            let _ = tx.send(Err("pi backend stopped — restart the app".into()));
+            return;
+        }
+        let img = match read_image(png_path) {
+            Ok(s) => s,
             Err(e) => {
-                let _ = tx.send(Err(format!("read image: {e}")));
+                let _ = tx.send(Err(e));
                 return;
             }
         };
         *self.pending.lock().unwrap() = Some(tx.clone());
         *self.parser.lock().unwrap() = Some(StreamParser::new(ctx.catalog_ids.clone()));
         *self.asked.lock().unwrap() = Some(std::time::Instant::now());
+        *self.cancel.lock().unwrap() = Some(cancel);
 
         // pi keeps its own conversation, so history isn't resent — only the
         // catalog (it changes every turn) rides along.
@@ -456,11 +548,17 @@ impl HttpOracle {
         Ok(Self { base, key, model, max_tokens, reasoning, remember, agent })
     }
 
-    pub fn ask(&self, png_path: &str, ctx: &TurnContext, tx: Sender<Result<Event, String>>) {
-        let img = match std::fs::read(png_path) {
-            Ok(b) => base64(&b),
+    pub fn ask(
+        &self,
+        png_path: &str,
+        ctx: &TurnContext,
+        tx: Sender<Result<Event, String>>,
+        cancel: Arc<AtomicBool>,
+    ) {
+        let img = match read_image(png_path) {
+            Ok(s) => s,
             Err(e) => {
-                let _ = tx.send(Err(format!("read image: {e}")));
+                let _ = tx.send(Err(e));
                 return;
             }
         };
@@ -472,22 +570,7 @@ impl HttpOracle {
             .map(|r| format!("\"reasoning_effort\":{},", json_quote(r)))
             .unwrap_or_default();
 
-        let mut system = if self.remember {
-            format!("{PERSONA}{MEMORY_PROTOCOL}")
-        } else {
-            PERSONA.to_string()
-        };
-        // Standing user preferences from config (MUSE_EXTRA_INSTRUCTIONS): e.g.
-        // "always answer in Hindi", "be very concise", "explain like I'm five".
-        if let Ok(extra) = std::env::var("MUSE_EXTRA_INSTRUCTIONS") {
-            let extra = extra.trim();
-            if !extra.is_empty() {
-                system.push_str(
-                    "\n\nThe writer has set these standing preferences — always follow them: ",
-                );
-                system.push_str(extra);
-            }
-        }
+        let system = build_persona(self.remember);
         // Conversational memory: recent turns as prior user/assistant pairs.
         let history_msgs = format_history(&ctx.history);
         let user_text = turn_text(ctx);
@@ -532,30 +615,81 @@ impl HttpOracle {
             };
 
             let asked = std::time::Instant::now();
-            let resp = match request("max_tokens") {
-                Err(ureq::Error::Status(400, r)) => {
-                    let detail = r.into_string().unwrap_or_default();
-                    if detail.contains("max_completion_tokens") {
-                        eprintln!("muse: endpoint wants max_completion_tokens; retrying");
-                        request("max_completion_tokens")
-                    } else {
+            // Transient failures (connection/timeout, 429, 5xx) are safe to
+            // replay: no content has streamed yet and the body is in memory.
+            // Retry up to 3 attempts total with capped exponential backoff;
+            // 4xx (bar the max_completion_tokens remap) is a hard failure.
+            let backoffs = [Duration::from_millis(300), Duration::from_millis(900)];
+            let mut attempt = 0usize;
+            let reader = loop {
+                match request("max_tokens") {
+                    Ok(r) => break r.into_reader(),
+                    Err(ureq::Error::Status(400, r)) => {
+                        // The token-cap field is provider-dependent: OpenAI's
+                        // newest models reject "max_tokens" and demand
+                        // "max_completion_tokens"; retry once under the new name.
+                        let detail = r.into_string().unwrap_or_default();
+                        if detail.contains("max_completion_tokens") {
+                            eprintln!("muse: endpoint wants max_completion_tokens; retrying");
+                            match request("max_completion_tokens") {
+                                Ok(r) => break r.into_reader(),
+                                Err(ureq::Error::Status(code, r)) => {
+                                    let detail = r.into_string().unwrap_or_default();
+                                    let _ = tx.send(Err(format!("http {code}: {}", detail.trim())));
+                                    return;
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Err(format!("request failed: {e}")));
+                                    return;
+                                }
+                            }
+                        }
                         let _ = tx.send(Err(format!("http 400: {}", detail.trim())));
                         return;
                     }
-                }
-                other => other,
-            };
-
-            let reader = match resp {
-                Ok(r) => r.into_reader(),
-                Err(ureq::Error::Status(code, r)) => {
-                    let detail = r.into_string().unwrap_or_default();
-                    let _ = tx.send(Err(format!("http {code}: {}", detail.trim())));
-                    return;
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(format!("request failed: {e}")));
-                    return;
+                    // 429 / 5xx: back off and retry while attempts remain.
+                    Err(ureq::Error::Status(code, r))
+                        if (code == 429 || (500..600).contains(&code))
+                            && attempt < backoffs.len() =>
+                    {
+                        // Honor Retry-After (seconds) on 429 when the server
+                        // sends it; otherwise use the capped backoff schedule.
+                        let wait = r
+                            .header("Retry-After")
+                            .filter(|_| code == 429)
+                            .and_then(|v| v.trim().parse::<u64>().ok())
+                            .map(Duration::from_secs)
+                            .unwrap_or(backoffs[attempt]);
+                        eprintln!(
+                            "muse: http {code}; retry {}/{} in {}ms",
+                            attempt + 1,
+                            backoffs.len(),
+                            wait.as_millis()
+                        );
+                        thread::sleep(wait);
+                        attempt += 1;
+                    }
+                    // Other 4xx (or 429/5xx after the last attempt): give up.
+                    Err(ureq::Error::Status(code, r)) => {
+                        let detail = r.into_string().unwrap_or_default();
+                        let _ = tx.send(Err(format!("http {code}: {}", detail.trim())));
+                        return;
+                    }
+                    // Connection error / timeout: back off and retry.
+                    Err(ureq::Error::Transport(t)) if attempt < backoffs.len() => {
+                        eprintln!(
+                            "muse: request failed ({t}); retry {}/{} in {}ms",
+                            attempt + 1,
+                            backoffs.len(),
+                            backoffs[attempt].as_millis()
+                        );
+                        thread::sleep(backoffs[attempt]);
+                        attempt += 1;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("request failed: {e}")));
+                        return;
+                    }
                 }
             };
 
@@ -574,23 +708,59 @@ impl HttpOracle {
                     let _ = tx.send(ev);
                 }
             };
-            for line in BufReader::new(reader).lines().map_while(Result::ok) {
-                let line = line.trim();
-                let Some(data) = line.strip_prefix("data:") else { continue };
-                let data = data.trim();
-                if data == "[DONE]" {
-                    break;
+            // Track a clean finish: a dropped/timed-out/non-UTF8 stream must
+            // NOT be flushed as a complete reply. `[DONE]` (or a concrete
+            // finish_reason, for servers that omit it) marks a real end.
+            let mut finished = false;
+            let mut lines = BufReader::new(reader).lines();
+            loop {
+                // Turn cancelled (undo): stop and drop tx silently.
+                if cancel.load(Ordering::Relaxed) {
+                    return;
                 }
-                if let Some(frag) = sse_delta_content(data) {
-                    if frag.is_empty() {
-                        continue;
+                match lines.next() {
+                    None => break, // stream ended
+                    // The iterator errored mid-stream (connection dropped,
+                    // timeout, non-UTF8): a truncation, not a clean end.
+                    Some(Err(_)) => break,
+                    Some(Ok(line)) => {
+                        let line = line.trim();
+                        let Some(data) = line.strip_prefix("data:") else { continue };
+                        let data = data.trim();
+                        if data == "[DONE]" {
+                            finished = true;
+                            break;
+                        }
+                        if let Some(frag) = sse_delta_content(data) {
+                            if !frag.is_empty() {
+                                acc.push_str(&frag);
+                                if cancel.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                emit(parser.advance(&acc, false));
+                            }
+                        }
+                        // Some servers close the stream after a concrete
+                        // finish_reason instead of sending [DONE].
+                        if data.contains("\"finish_reason\":\"") {
+                            finished = true;
+                        }
                     }
-                    acc.push_str(&frag);
-                    emit(parser.advance(&acc, false));
                 }
             }
-            emit(parser.advance(&acc, true));
-            // tx drops here → the diary's receiver disconnects = reply complete.
+            if cancel.load(Ordering::Relaxed) {
+                return; // undone turn: end silently
+            }
+            if finished {
+                emit(parser.advance(&acc, true));
+                // tx drops here → the diary's receiver disconnects = complete.
+            } else if acc.is_empty() {
+                let _ = tx.send(Err("the reply never arrived — tap to retry".into()));
+            } else {
+                // Stream cut off mid-reply: never pass a partial off as
+                // complete — surface a retryable error instead of flushing.
+                let _ = tx.send(Err("the reply was cut off — tap to retry".into()));
+            }
         });
     }
 }
@@ -601,14 +771,6 @@ fn sse_delta_content(s: &str) -> Option<String> {
     // the `"delta":` marker so we don't match a `content` elsewhere.
     let d = s.find("\"delta\"")?;
     json_str_field(&s[d..], "content")
-}
-
-/// Trim and strip stray surrounding quotes from a reply fragment.
-fn clean(s: &str) -> String {
-    let t = s.trim();
-    let t = t.strip_prefix('"').unwrap_or(t);
-    let t = t.strip_suffix('"').unwrap_or(t);
-    t.to_string()
 }
 
 /// Remove any ⟦…⟧ directive spans from inked prose, so a misbehaving model
@@ -656,36 +818,75 @@ fn sentence_cut(text: &str, from: usize) -> Option<usize> {
 fn json_str_field(s: &str, key: &str) -> Option<String> {
     let pat = format!("\"{key}\":\"");
     let start = s.find(&pat)? + pat.len();
-    let rest = &s[start..];
+    let mut chars = s[start..].chars().peekable();
+    Some(decode_json_string(&mut chars))
+}
+
+/// Decode the body of a JSON string — the chars AFTER the opening quote — up to
+/// (and consuming) the closing `"`. Handles the standard escapes plus `\uXXXX`,
+/// combining UTF-16 surrogate pairs. Shared by BOTH decoders (json_str_field on
+/// the HTTP path, extract_assistant_text on the pi path) so escaped/non-ASCII
+/// characters are handled identically.
+fn decode_json_string(chars: &mut Peekable<Chars<'_>>) -> String {
     let mut out = String::new();
-    let mut chars = rest.chars();
     while let Some(c) = chars.next() {
         match c {
-            '\\' => {
-                if let Some(n) = chars.next() {
-                    match n {
-                        'n' => out.push('\n'),
-                        't' => out.push('\t'),
-                        'r' => out.push('\r'),
-                        '"' => out.push('"'),
-                        '\\' => out.push('\\'),
-                        '/' => out.push('/'),
-                        // \uXXXX — needed for accented replies (French, em-dash…).
-                        'u' => {
-                            let hex: String = (0..4).filter_map(|_| chars.next()).collect();
-                            if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                                out.push(ch);
-                            }
-                        }
-                        other => out.push(other),
-                    }
-                }
-            }
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                // \uXXXX — needed for accented replies (French, em-dash…) and,
+                // via surrogate pairs, emoji.
+                Some('u') => decode_unicode_escape(chars, &mut out),
+                Some(other) => out.push(other),
+                None => {}
+            },
             '"' => break,
             _ => out.push(c),
         }
     }
-    Some(out)
+    out
+}
+
+/// Decode a `\u` escape (the `u` already consumed): reads 4 hex digits and, when
+/// the value is a high surrogate (0xD800–0xDBFF), combines it with a following
+/// `\uXXXX` low surrogate (0xDC00–0xDFFF) into one code point. A lone or
+/// unpaired surrogate is replaced with U+FFFD rather than dropped, so emoji
+/// survive and malformed input never silently vanishes.
+fn decode_unicode_escape(chars: &mut Peekable<Chars<'_>>, out: &mut String) {
+    let Some(hi) = read_hex4(chars) else { return };
+    if !(0xD800..=0xDFFF).contains(&hi) {
+        out.push(char::from_u32(hi).unwrap_or('\u{FFFD}'));
+        return;
+    }
+    if (0xD800..=0xDBFF).contains(&hi) {
+        // High surrogate: peek for a `\uXXXX` low surrogate on a cloned
+        // iterator, committing only if the pair is well-formed.
+        let mut look = chars.clone();
+        if look.next() == Some('\\') && look.next() == Some('u') {
+            if let Some(lo) = read_hex4(&mut look) {
+                if (0xDC00..=0xDFFF).contains(&lo) {
+                    let cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                    out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                    *chars = look;
+                    return;
+                }
+            }
+        }
+    }
+    out.push('\u{FFFD}'); // lone/unpaired surrogate
+}
+
+/// Read exactly four hex digits, returning the parsed 16-bit code unit.
+fn read_hex4(chars: &mut impl Iterator<Item = char>) -> Option<u32> {
+    let hex: String = (0..4).filter_map(|_| chars.next()).collect();
+    if hex.len() < 4 {
+        return None;
+    }
+    u32::from_str_radix(&hex, 16).ok()
 }
 
 /// Pull the assistant reply text out of an event line. The event carries a
@@ -712,29 +913,10 @@ fn extract_assistant_text(s: &str) -> Option<String> {
     let needle = "\"text\":\"";
     while let Some(rel) = tail[idx..].find(needle) {
         let start = idx + rel + needle.len();
-        // Decode the JSON string starting at `start`.
-        let mut chars = tail[start..].chars();
-        let mut piece = String::new();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' => {
-                    if let Some(n) = chars.next() {
-                        piece.push(match n {
-                            'n' => '\n',
-                            't' => '\t',
-                            'r' => '\r',
-                            '"' => '"',
-                            '\\' => '\\',
-                            '/' => '/',
-                            other => other,
-                        });
-                    }
-                }
-                '"' => break,
-                _ => piece.push(c),
-            }
-        }
-        out.push_str(&piece);
+        // Decode the JSON string starting at `start` (shared decoder handles
+        // \uXXXX and surrogate pairs, unlike the old hand-rolled loop).
+        let mut chars = tail[start..].chars().peekable();
+        out.push_str(&decode_json_string(&mut chars));
         // Advance past this occurrence.
         idx = start;
     }
@@ -809,12 +991,6 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-    }
-
-    #[test]
-    fn clean_strips_wrapping_quotes() {
-        assert_eq!(clean("  \"hello\"  "), "hello");
-        assert_eq!(clean("plain"), "plain");
     }
 
     fn drain(events: Vec<Result<Event, String>>) -> Vec<Event> {
@@ -941,5 +1117,24 @@ mod tests {
     #[test]
     fn format_history_empty_is_empty() {
         assert_eq!(format_history(&[]), "");
+    }
+
+    #[test]
+    fn json_str_field_decodes_unicode_and_surrogate_pairs() {
+        // Literal \uXXXX escapes (as a provider actually sends them): an
+        // accented char (é) and a surrogate pair for an emoji (😀).
+        let line = "{\"content\":\"caf\\u00e9 \\ud83d\\ude00\"}";
+        assert_eq!(json_str_field(line, "content").as_deref(), Some("caf\u{e9} \u{1f600}"));
+        // A lone (unpaired) high surrogate becomes U+FFFD, not a dropped char.
+        let lone = "{\"content\":\"x\\ud83dy\"}";
+        assert_eq!(json_str_field(lone, "content").as_deref(), Some("x\u{FFFD}y"));
+    }
+
+    #[test]
+    fn extract_assistant_text_decodes_escapes_on_pi_path() {
+        // The pi decoder must now handle \uXXXX and surrogate pairs (previously
+        // it emitted the literal escape, corrupting non-ASCII replies).
+        let line = "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"r\\u00e9sum\\u00e9 \\ud83d\\ude00\"}]}";
+        assert_eq!(extract_assistant_text(line).as_deref(), Some("r\u{e9}sum\u{e9} \u{1f600}"));
     }
 }
