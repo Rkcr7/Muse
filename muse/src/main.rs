@@ -368,9 +368,11 @@ fn run() -> std::io::Result<()> {
     // While flipping back through history, the live (writing) page is snapshotted
     // here so the next pen stroke restores it exactly — flipping never loses work.
     let mut live_snapshot: Option<Vec<u8>> = None;
-    // Chats drawer: when open, `drawer_rows` holds each chat row's (id, y0, y1)
-    // and `drawer_under` the page snapshot to restore on close.
-    let mut drawer_rows: Option<Vec<(u64, i32, i32)>> = None;
+    // Chats drawer: when open, `drawer` holds the visible rows + pager hit
+    // regions, `drawer_page` the current list page, and `drawer_under` the page
+    // snapshot to restore on close.
+    let mut drawer: Option<ui::DrawerHits> = None;
+    let mut drawer_page: usize = 0;
     let mut drawer_under: Vec<u8> = Vec::new();
     // Progressive reveal (streaming): laid-out lines waiting to be inked, the
     // current draw y, how many reply blocks have been laid out, and the pace
@@ -474,15 +476,17 @@ fn run() -> std::io::Result<()> {
                 touch::Gesture::Tap(px, py) => {
                     let idle = matches!(state, State::Listening { .. }) && !pen_down && user_ink.is_empty();
                     let panel_w = ((surf.w as i32) * 3 / 4).min(1160);
-                    if let Some(rows) = drawer_rows.take() {
-                        // Drawer open: tap a chat row to open it; tap right of the
-                        // panel (or a blank area) to close.
-                        let hit = if px < panel_w {
-                            rows.iter().find(|(_, y0, y1)| py >= *y0 && py <= *y1).copied()
+                    if let Some(d) = drawer.take() {
+                        // Drawer open: a chat row opens it; the pager controls
+                        // page the list; a tap right of the panel closes it.
+                        let row = if px < panel_w {
+                            d.rows.iter().find(|(_, y0, y1)| py >= *y0 && py <= *y1).copied()
                         } else {
                             None
                         };
-                        if let Some((sid, _, _)) = hit {
+                        let in_prev = d.prev.map_or(false, |(y0, y1)| py >= y0 && py <= y1) && px < panel_w / 2;
+                        let in_next = d.next.map_or(false, |(y0, y1)| py >= y0 && py <= y1) && px >= panel_w / 2 && px < panel_w;
+                        if let Some((sid, _, _)) = row {
                             if let Some(ref s) = store {
                                 let turns = s.session_turns(sid);
                                 conv_start = sid;
@@ -490,8 +494,6 @@ fn run() -> std::io::Result<()> {
                                 live_bottom = reopen_session(&mut surf, &disp, &font, &mono, &mut nb, &turns);
                                 fresh_page_pending = live_bottom > SCREEN_H as i32 - 140;
                                 if nb.leaf_count() > 0 {
-                                    // Multi-page chat: show it from the top; the
-                                    // last page is the live one (swipe forward).
                                     live_snapshot = Some(surf.copy_rect(0, 0, surf.w, SCREEN_H));
                                     nb.set_page(0);
                                     show_page(&mut surf, &disp, &font, &nb);
@@ -500,6 +502,17 @@ fn run() -> std::io::Result<()> {
                                 }
                                 eprintln!("muse: opened chat {sid}");
                             }
+                        } else if in_prev || in_next {
+                            // Page the chat list.
+                            if in_prev {
+                                drawer_page = drawer_page.saturating_sub(1);
+                            } else {
+                                drawer_page += 1;
+                            }
+                            let sessions = store.as_ref().map(|s| s.sessions()).unwrap_or_default();
+                            let d2 = ui::draw_drawer(&mut surf, &font, &sessions, drawer_page);
+                            disp.full_refresh(surf.w, surf.h);
+                            drawer = Some(d2);
                         } else {
                             // Close: restore the page that was under the drawer.
                             surf.paste_rect(0, 0, surf.w, SCREEN_H, &drawer_under);
@@ -518,19 +531,44 @@ fn run() -> std::io::Result<()> {
                         disp.full_refresh(surf.w, surf.h);
                         eprintln!("muse: new conversation");
                     } else if idle && bar_hit.hit_menu(px, py) {
-                        // Open the Chats drawer.
+                        // Open the Chats drawer at the first page.
                         drawer_under = surf.copy_rect(0, 0, surf.w, SCREEN_H);
+                        drawer_page = 0;
                         let sessions = store.as_ref().map(|s| s.sessions()).unwrap_or_default();
-                        let rows = ui::draw_drawer(&mut surf, &font, &sessions);
+                        let d = ui::draw_drawer(&mut surf, &font, &sessions, drawer_page);
                         disp.full_refresh(surf.w, surf.h);
-                        drawer_rows = Some(rows);
+                        drawer = Some(d);
+                    } else if idle && py >= SCREEN_H as i32 - ui::SCRUBBER_H && live_snapshot.is_some() {
+                        // Tap the bottom scrubber → jump to that page proportionally.
+                        let w = surf.w as i32;
+                        let total = nb.leaf_count() as i32 + 1; // saved pages + live
+                        let frac = (((px - 40).max(0) as f32) / ((w - 80).max(1) as f32)).clamp(0.0, 1.0);
+                        let target = (frac * (total - 1) as f32).round() as i32;
+                        if target >= nb.leaf_count() as i32 {
+                            // Last page = the live page.
+                            if let Some(snap) = live_snapshot.take() {
+                                surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
+                                let lbl = page_label(&nb, true);
+                                ui::draw_bar(&mut surf, &font, Some(&lbl));
+                                disp.full_refresh(surf.w, surf.h);
+                            }
+                        } else {
+                            nb.set_page(target);
+                            show_page(&mut surf, &disp, &font, &nb);
+                        }
                     } else if idle && py < ui::BAR_H && px > (surf.w as i32) / 3 && px < (surf.w as i32) * 2 / 3 {
-                        // Tap the centered page indicator → jump back to the live page.
+                        // Tap the centered page number → toggle live ↔ first page.
                         if let Some(snap) = live_snapshot.take() {
+                            // Browsing → back to the live page.
                             surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
                             let lbl = page_label(&nb, true);
                             ui::draw_bar(&mut surf, &font, Some(&lbl));
                             disp.full_refresh(surf.w, surf.h);
+                        } else if nb.leaf_count() > 0 {
+                            // On the live page → jump to the first page.
+                            live_snapshot = Some(surf.copy_rect(0, 0, surf.w, SCREEN_H));
+                            nb.set_page(0);
+                            show_page(&mut surf, &disp, &font, &nb);
                         }
                     }
                 }
@@ -1236,6 +1274,8 @@ fn show_page(surf: &mut Surface, disp: &display::Display, font: &FontRef, nb: &n
     nb.render_current(surf);
     let lbl = page_label(nb, false);
     ui::draw_bar(surf, font, Some(&lbl));
+    // While browsing, a bottom scrubber lets you jump to any page with one tap.
+    ui::draw_scrubber(surf, font, nb.page() + 1, nb.leaf_count() as i32 + 1);
     disp.full_refresh(surf.w, surf.h);
 }
 
