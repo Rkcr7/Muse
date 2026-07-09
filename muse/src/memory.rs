@@ -158,10 +158,13 @@ impl MemoryStore {
     /// Walks newest→oldest keeping non-empty turns, but stops when the gap to
     /// the next-older kept turn exceeds `session_gap_secs` — that marks where
     /// an earlier, separate conversation ended. Capped at `n` turns.
-    pub fn recent_dialogue(&self, n: usize, session_gap_secs: u64) -> Vec<(String, String)> {
+    pub fn recent_dialogue(&self, n: usize, session_gap_secs: u64, min_id: u64) -> Vec<(String, String)> {
         let mut picked: Vec<&Entry> = Vec::new();
         let mut prev_id: Option<u64> = None;
         for e in self.entries.iter().rev() {
+            if e.id < min_id {
+                break; // older than the current conversation's start
+            }
             if e.transcript.is_empty() {
                 continue;
             }
@@ -396,7 +399,7 @@ mod tests {
             e(5000, "new q1", "new a1"),
             e(5060, "new q2", "new a2"),
         ]);
-        let d = s.recent_dialogue(10, 600);
+        let d = s.recent_dialogue(10, 600, 0);
         assert_eq!(
             d,
             vec![
@@ -409,7 +412,7 @@ mod tests {
     #[test]
     fn dialogue_respects_the_turn_cap() {
         let s = store_with(vec![e(10, "a", "1"), e(20, "b", "2"), e(30, "c", "3")]);
-        let d = s.recent_dialogue(2, 600);
+        let d = s.recent_dialogue(2, 600, 0);
         assert_eq!(
             d,
             vec![("b".to_string(), "2".to_string()), ("c".to_string(), "3".to_string())]

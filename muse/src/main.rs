@@ -217,7 +217,7 @@ fn oracle_test(png: &str) -> i32 {
             return 1;
         }
     };
-    let ctx = build_ctx(&store);
+    let ctx = build_ctx(&store, 0);
     let (tx, rx) = mpsc::channel();
     let t0 = Instant::now();
     o.ask(png, &ctx, tx);
@@ -251,7 +251,7 @@ fn oracle_test(png: &str) -> i32 {
 
 /// What the diary sends alongside the page: its memory of recent turns and
 /// the catalog the oracle picks conjured pages from. Empty when memory is off.
-fn build_ctx(store: &Option<memory::MemoryStore>) -> oracle::TurnContext {
+fn build_ctx(store: &Option<memory::MemoryStore>, conv_start: u64) -> oracle::TurnContext {
     let Some(s) = store else { return oracle::TurnContext::default() };
     let turns: usize = std::env::var("MUSE_MEMORY_TURNS")
         .ok()
@@ -264,10 +264,19 @@ fn build_ctx(store: &Option<memory::MemoryStore>) -> oracle::TurnContext {
         .unwrap_or(30 * 60);
     let (catalog_lines, catalog_ids) = s.catalog(40);
     oracle::TurnContext {
-        history: s.recent_dialogue(turns, gap_secs),
+        // conv_start filters out turns from before the current session (＋New).
+        history: s.recent_dialogue(turns, gap_secs, conv_start),
         catalog_lines,
         catalog_ids,
     }
+}
+
+/// Current unix time in seconds (for session ids / conversation boundaries).
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn run() -> std::io::Result<()> {
@@ -368,6 +377,9 @@ fn run() -> std::io::Result<()> {
     // snap back to its first page (your question + the start of the answer) when
     // it finishes, instead of leaving you stranded on the last page.
     let mut turn_first_page: usize = 0;
+    // Start of the current conversation (unix secs). ＋New sets it to "now" so
+    // the model only sees this session's turns. 0 = carry all recent history.
+    let mut conv_start: u64 = 0;
     let mut state = State::Listening { last_pen: None };
     let mut pen_down = false;
     // The turn being remembered: strokes captured at commit, transcript and
@@ -390,12 +402,13 @@ fn run() -> std::io::Result<()> {
 
     eprintln!("muse: the diary is open");
 
-    // Fresh page with the top bar on launch.
+    // Fresh page with the top bar on launch. The bar's tap regions are fixed
+    // (constant screen width), so capture them once for hit-testing taps.
     surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
-    {
+    let bar_hit = {
         let lbl = page_label(&nb, true);
-        ui::draw_bar(&mut surf, &font, Some(&lbl));
-    }
+        ui::draw_bar(&mut surf, &font, Some(&lbl))
+    };
     disp.full_refresh(surf.w, surf.h);
 
     loop {
@@ -450,6 +463,24 @@ fn run() -> std::io::Result<()> {
                         live_bottom = ui::CONTENT_TOP;
                         fresh_page_pending = false;
                     }
+                }
+                touch::Gesture::Tap(px, py) => {
+                    let idle = matches!(state, State::Listening { .. }) && !pen_down && user_ink.is_empty();
+                    if idle && bar_hit.hit_new(px, py) {
+                        // ＋New: fresh conversation on a blank page. The AI context
+                        // resets (conv_start = now); past chats stay saved.
+                        conv_start = now_secs();
+                        nb = notebook::Notebook::new(SCREEN_H as i32, surf.w * surf.bpp());
+                        live_snapshot = None;
+                        fresh_page_pending = false;
+                        live_bottom = ui::CONTENT_TOP;
+                        surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+                        let lbl = page_label(&nb, true);
+                        ui::draw_bar(&mut surf, &font, Some(&lbl));
+                        disp.full_refresh(surf.w, surf.h);
+                        eprintln!("muse: new conversation");
+                    }
+                    // bar_hit.hit_menu(px, py) → the Chats drawer (next step).
                 }
                 touch::Gesture::None => {}
             }
@@ -649,7 +680,7 @@ fn run() -> std::io::Result<()> {
                         // ink, hiding most of the reply latency in the animation.
                         let (tx, rx) = mpsc::channel();
                         if let Some(ref o) = oracle {
-                            o.ask(PNG_PATH, &build_ctx(&store), tx);
+                            o.ask(PNG_PATH, &build_ctx(&store, conv_start), tx);
                         }
                         // Both backends read the page before ask() returns; the
                         // writer's words don't need to sit on disk afterwards.

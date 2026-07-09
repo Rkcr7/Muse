@@ -1,17 +1,25 @@
-//! Raw touch input for takeover mode: 5-finger tap = quit, horizontal
-//! one-finger swipe = flip pages (previous / next).
+//! Raw touch input for takeover mode: 5-finger tap = quit, one-finger
+//! horizontal swipe = flip pages, and a short single-finger tap = Tap(x, y)
+//! in screen pixels (used for the top-bar controls).
 
+use crate::fb::{SCREEN_H, SCREEN_W};
 use std::io;
 use std::os::fd::RawFd;
 
 const EV_ABS: u16 = 3;
 const ABS_MT_SLOT: u16 = 47;
 const ABS_MT_POSITION_X: u16 = 53;
+const ABS_MT_POSITION_Y: u16 = 54;
 const ABS_MT_TRACKING_ID: u16 = 57;
 const EVIOCGRAB: libc::c_ulong = 0x40044590;
+// EVIOCGABS(code) = _IOR('E', 0x40 + code, sizeof(input_absinfo=24)).
+const EVIOCGABS_X: libc::c_ulong = 0x8018_4575; // 0x40 + 0x35 (ABS_MT_POSITION_X)
+const EVIOCGABS_Y: libc::c_ulong = 0x8018_4576; // 0x40 + 0x36 (ABS_MT_POSITION_Y)
 const MAX_SLOTS: usize = 16;
-/// Minimum horizontal travel (px) for a lift to count as a page swipe.
+/// Minimum horizontal travel (raw units) for a lift to count as a page swipe.
 const SWIPE_MIN: i32 = 280;
+/// Max travel (raw units) for a lift to still count as a tap (not a drag).
+const TAP_MAX: i32 = 60;
 
 /// What the touch surface reported this drain.
 #[derive(Debug, PartialEq, Eq)]
@@ -22,6 +30,8 @@ pub enum Gesture {
     PrevPage,
     /// Swipe left → show the next (newer) page.
     NextPage,
+    /// A short single-finger tap at (x, y) in SCREEN pixels.
+    Tap(i32, i32),
 }
 
 pub struct TouchDevice {
@@ -29,7 +39,22 @@ pub struct TouchDevice {
     slots: [bool; MAX_SLOTS],
     start_x: [i32; MAX_SLOTS],
     last_x: [i32; MAX_SLOTS],
+    start_y: [i32; MAX_SLOTS],
+    last_y: [i32; MAX_SLOTS],
+    x_max: i32,
+    y_max: i32,
     cur: usize,
+}
+
+/// Read the maximum value of an ABS axis via EVIOCGABS (input_absinfo.maximum).
+fn abs_max(fd: RawFd, code: libc::c_ulong, fallback: i32) -> i32 {
+    let mut info = [0i32; 6]; // value, min, max, fuzz, flat, resolution
+    let r = unsafe { libc::ioctl(fd, code, info.as_mut_ptr()) };
+    if r >= 0 && info[2] > 0 {
+        info[2]
+    } else {
+        fallback
+    }
 }
 
 impl TouchDevice {
@@ -49,6 +74,10 @@ impl TouchDevice {
                         slots: [false; MAX_SLOTS],
                         start_x: [i32::MIN; MAX_SLOTS],
                         last_x: [i32::MIN; MAX_SLOTS],
+                        start_y: [i32::MIN; MAX_SLOTS],
+                        last_y: [i32::MIN; MAX_SLOTS],
+                        x_max: abs_max(fd, EVIOCGABS_X, 2064),
+                        y_max: abs_max(fd, EVIOCGABS_Y, 2832),
                         cur: 0,
                     });
                 }
@@ -82,6 +111,12 @@ impl TouchDevice {
                         }
                         self.last_x[self.cur] = value;
                     }
+                    ABS_MT_POSITION_Y => {
+                        if self.start_y[self.cur] == i32::MIN {
+                            self.start_y[self.cur] = value;
+                        }
+                        self.last_y[self.cur] = value;
+                    }
                     ABS_MT_TRACKING_ID => {
                         let was = self.slots[self.cur];
                         let now = value != -1;
@@ -90,16 +125,24 @@ impl TouchDevice {
                         if now && !was {
                             self.start_x[self.cur] = i32::MIN; // set on first X
                             self.last_x[self.cur] = i32::MIN;
+                            self.start_y[self.cur] = i32::MIN;
+                            self.last_y[self.cur] = i32::MIN;
                         }
                         if !now && was {
-                            // Finger lifted: a lone horizontal drag flips pages.
                             let (sx, lx) = (self.start_x[self.cur], self.last_x[self.cur]);
+                            let (sy, ly) = (self.start_y[self.cur], self.last_y[self.cur]);
                             if fingers == 0 && sx != i32::MIN && lx != i32::MIN {
                                 let dx = lx - sx;
+                                let dy = if sy != i32::MIN { ly - sy } else { 0 };
                                 if dx <= -SWIPE_MIN {
                                     gesture = Gesture::NextPage;
                                 } else if dx >= SWIPE_MIN {
                                     gesture = Gesture::PrevPage;
+                                } else if dx.abs() <= TAP_MAX && dy.abs() <= TAP_MAX && sy != i32::MIN {
+                                    // Short single-finger tap → map to screen px.
+                                    let px = (lx as i64 * SCREEN_W as i64 / self.x_max.max(1) as i64) as i32;
+                                    let py = (ly as i64 * SCREEN_H as i64 / self.y_max.max(1) as i64) as i32;
+                                    gesture = Gesture::Tap(px, py);
                                 }
                             }
                         }
