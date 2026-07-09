@@ -187,6 +187,8 @@ That turns on developer mode, installs the AppLoad launcher, and gives you the `
 
 ### Step 2 — Install Muse
 
+> **Pointing to your tablet:** `remagic` finds it automatically — over the **USB** cable (address `10.11.99.1`) or over **Wi-Fi** once you've run `remagic wifi on`. To force a specific address, prefix any command with `remagic -host <ip> …`.
+
 Muse builds from source in this repo (a Docker cross-toolchain does the work — you don't need a Rust setup). From the repo root, with the tablet plugged in over USB:
 
 ```sh
@@ -224,6 +226,26 @@ Now open **Muse**, write a question with the pen, lift the pen, and wait a beat.
 ## Configuration
 
 Set from `remagic config muse` (or an `oracle.env` beside the binary). Every value is optional except the key; defaults are shown.
+
+> **Set it once — it's saved.** When you finish the form, `remagic config muse` writes your settings to **`oracle.env`** next to the app on the tablet. That file **persists across reboots**, and it is **not** overwritten when you update or reinstall Muse (updates only ship `oracle.env.example`, never your real file). So you enter your key and model **once**; change anything later by re-running `remagic config muse`.
+
+### Getting an API key and a model
+
+Muse works with any provider that speaks the OpenAI **chat-completions** API and offers a **vision-capable** model — it sends your page as an image, so the model *must* be able to see. Pick a provider, create a key, and note the model id:
+
+| Provider | Create a key | Find model ids | Example model |
+|---|---|---|---|
+| **OpenAI** | [platform.openai.com/api-keys](https://platform.openai.com/api-keys) | [platform.openai.com/docs/models](https://platform.openai.com/docs/models) | `gpt-4o-mini`, `gpt-4o` |
+| **Google Gemini** | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | [ai.google.dev — models](https://ai.google.dev/gemini-api/docs/models) | `gemini-2.5-flash` |
+| **OpenRouter** | [openrouter.ai/keys](https://openrouter.ai/keys) | [openrouter.ai/models](https://openrouter.ai/models) *(filter: Vision)* | `openai/gpt-4o-mini` |
+
+You give `remagic config muse` up to three things:
+
+1. **`MUSE_OPENAI_KEY`** — the key you just created (**required**).
+2. **`MUSE_OPENAI_BASE`** — the endpoint URL — *only if you're not on OpenAI* (see the per-provider values below).
+3. **`MUSE_OPENAI_MODEL`** — the model id from the "Find model ids" page above.
+
+> **Tip:** a smaller, faster "flash / mini" vision model keeps the ink flowing quickly and costs little; reach for a bigger model only when you want deeper answers. Whatever you pick, confirm it lists **vision / image input** support.
 
 ### Model backend
 
