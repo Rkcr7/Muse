@@ -191,25 +191,32 @@ That turns on developer mode, installs the AppLoad launcher, and gives you the `
 
 > **Pointing to your tablet:** `remagic` finds it automatically — over the **USB** cable (address `10.11.99.1`) or over **Wi-Fi** once you've run `remagic wifi on`. To force a specific address, prefix any command with `remagic -host <ip> …`.
 
-**Muse installs differently from a catalog app like Riddle.** Riddle is prebuilt, so it's a one-line `remagic install riddle`. **Muse isn't in a catalog yet — you build it from this repo and push it** (Docker does the compiling, so you don't need a Rust toolchain). From the repo root, with the tablet plugged in over USB:
+Two ways: the **prebuilt release** (easiest, no compiler) or a **source build**.
+
+#### Option A — Prebuilt release (no Docker) ✅ recommended
+
+1. Download **`muse-<version>.zip`** from the [**Releases**](https://github.com/Rkcr7/Muse/releases/latest) page and unzip it — you get a `muse/` folder.
+2. With the tablet connected, push that folder into AppLoad:
+   ```sh
+   remagic install ./muse
+   ```
+3. On the tablet: open **AppLoad → Reload → Muse**.
+
+That's it — Muse **restores its own executable bits on launch**, so there's no manual `chmod` step.
+
+#### Option B — Build from source
+
+For the latest code or your own changes. Note this **differs from a catalog app like Riddle** — Riddle is prebuilt (`remagic install riddle`), whereas here you compile Muse yourself (Docker does the work, so no Rust setup) and push it. From the repo root, tablet connected:
 
 ```sh
-# 1. Cross-build the takeover binary + the display engine (Docker)
-bash apps/muse/build/muse-build.sh apps/muse muse
-
-# 2. Stage the AppLoad bundle
-bash apps/muse/muse/scripts/make-bundle.sh
-
-# 3. Push it to the tablet
-remagic install apps/muse/muse/dist/muse
-
-# 4. Make the app files executable on the device (the push strips the bits)
-ssh root@10.11.99.1 'cd /home/root/xovi/exthome/appload/muse && chmod 755 muse *.sh libquill.so'
+bash apps/muse/build/muse-build.sh apps/muse muse   # cross-build (Docker)
+bash apps/muse/muse/scripts/make-bundle.sh          # stage dist/muse/
+remagic install apps/muse/muse/dist/muse            # push to the tablet
 ```
 
-On the tablet: open **AppLoad → Reload**, and **Muse** appears.
+Then **AppLoad → Reload → Muse**.
 
-> Once Muse ships in a remagic catalog, this becomes a single `remagic install muse` (and the on-tablet Store) — no computer needed.
+> When Muse lands in a remagic catalog, installing becomes a single `remagic install muse` (and the on-tablet Store) — no computer needed.
 
 ### Step 3 — Add your model key
 
@@ -219,7 +226,7 @@ From your computer:
 remagic config muse
 ```
 
-This opens a settings form in your browser and prints a **QR code** — scan it to type on your phone. Paste your API key (`MUSE_OPENAI_KEY`) and, if you're not using OpenAI, the base URL and model. Full reference: [`muse/oracle.env.example`](muse/oracle.env.example).
+This opens a settings form in your browser and prints a **QR code** — scan it to type on your phone. Paste your API key (`MUSE_OPENAI_KEY`). **Muse defaults to Google Gemini** (`gemini-3.5-flash`, medium effort), so a **Gemini key is all you need**; to use OpenAI / OpenRouter / a local server instead, also set the base URL and model. Full reference: [`muse/oracle.env.example`](muse/oracle.env.example).
 
 Now open **Muse**, write a question with the pen, lift the pen, and wait a beat. It writes back.
 
