@@ -23,6 +23,7 @@ mod surface;
 mod touch;
 mod transcript;
 mod typeset;
+mod ui;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -347,7 +348,7 @@ fn run() -> std::io::Result<()> {
     let mut nb = notebook::Notebook::new(SCREEN_H as i32, surf.w * surf.bpp());
     // Live-page geometry: `live_bottom` is the screen row below the last
     // content on the current page; `reply_y0` is where the reply begins.
-    let mut live_bottom: i32 = 60; // top margin of a fresh page
+    let mut live_bottom: i32 = ui::CONTENT_TOP; // top margin, just below the bar
     let mut reply_y0: i32 = 0;
     // Only set when the live page is genuinely full: the next time the pen
     // starts writing we save the page to `nb` and clear to a fresh one.
@@ -389,6 +390,11 @@ fn run() -> std::io::Result<()> {
 
     eprintln!("muse: the diary is open");
 
+    // Fresh page with the top bar on launch.
+    surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+    ui::draw_bar(&mut surf, &font, None);
+    disp.full_refresh(surf.w, surf.h);
+
     loop {
         if sigterm.load(Ordering::Relaxed) {
             break;
@@ -408,12 +414,10 @@ fn run() -> std::io::Result<()> {
                             if !nb.is_empty() {
                                 live_snapshot = Some(surf.copy_rect(0, 0, surf.w, SCREEN_H));
                                 nb.go_to_last();
-                                nb.render_current(&mut surf);
-                                disp.full_refresh(surf.w, surf.h);
+                                show_page(&mut surf, &disp, &font, &nb);
                             }
                         } else if nb.flip(-1) {
-                            nb.render_current(&mut surf);
-                            disp.full_refresh(surf.w, surf.h);
+                            show_page(&mut surf, &disp, &font, &nb);
                         }
                     }
                 }
@@ -421,8 +425,7 @@ fn run() -> std::io::Result<()> {
                     let idle = matches!(state, State::Listening { .. }) && !pen_down && user_ink.is_empty();
                     if idle && live_snapshot.is_some() {
                         if nb.flip(1) {
-                            nb.render_current(&mut surf);
-                            disp.full_refresh(surf.w, surf.h);
+                            show_page(&mut surf, &disp, &font, &nb);
                         } else if let Some(snap) = live_snapshot.take() {
                             // Past the newest saved page → back to the live page.
                             surf.paste_rect(0, 0, surf.w, SCREEN_H, &snap);
@@ -504,7 +507,7 @@ fn run() -> std::io::Result<()> {
                     State::Listening { ref mut last_pen } => {
                         if !pen_down {
                             start_new_writing(
-                                &mut surf, &disp, &mut nb, &mut live_snapshot,
+                                &mut surf, &disp, &font, &mut nb, &mut live_snapshot,
                                 &mut fresh_page_pending, &mut live_bottom,
                             );
                         }
@@ -546,7 +549,7 @@ fn run() -> std::io::Result<()> {
                     if let State::Listening { ref mut last_pen } = state {
                         if !pen_down {
                             start_new_writing(
-                                &mut surf, &disp, &mut nb, &mut live_snapshot,
+                                &mut surf, &disp, &font, &mut nb, &mut live_snapshot,
                                 &mut fresh_page_pending, &mut live_bottom,
                             );
                         }
@@ -740,8 +743,9 @@ fn run() -> std::io::Result<()> {
                             let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
                             nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
                             surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+                            ui::draw_bar(&mut surf, &font, None);
                             disp.full_refresh(surf.w, surf.h);
-                            reveal_y = 60;
+                            reveal_y = ui::CONTENT_TOP;
                         }
                         typeset::draw_line(&mut surf, &tl, reveal_y);
                         let uw = tl.line.width as i32 + 16; // include the code rule
@@ -766,7 +770,10 @@ fn run() -> std::io::Result<()> {
                     }
                     turn_strokes = Vec::new();
                     live_bottom = reveal_y.max(reply_y0);
-                    fresh_page_pending = live_bottom > SCREEN_H as i32 - 380;
+                    // Keep stacking on the SAME page (true continuation). Only
+                    // turn to a fresh page when there's genuinely no room left to
+                    // write another line — otherwise follow-ups stay together.
+                    fresh_page_pending = live_bottom > SCREEN_H as i32 - 140;
                     // If the answer spanned multiple pages, snap back to its
                     // FIRST page (your question + the start of the answer) so you
                     // read top-to-bottom. The last (partial) page becomes the
@@ -774,8 +781,7 @@ fn run() -> std::io::Result<()> {
                     if nb.leaf_count() > turn_first_page {
                         live_snapshot = Some(surf.copy_rect(0, 0, surf.w, SCREEN_H));
                         nb.set_page(turn_first_page as i32);
-                        nb.render_current(&mut surf);
-                        disp.full_refresh(surf.w, surf.h);
+                        show_page(&mut surf, &disp, &font, &nb);
                     }
                     State::Listening { last_pen: None }
                 } else if reveal_y == reply_y0 && reveal_q.is_empty() && pulse.elapsed() >= Duration::from_millis(500) {
@@ -1085,6 +1091,7 @@ fn oracle_excuse(e: &str) -> String {
 fn start_new_writing(
     surf: &mut Surface,
     disp: &display::Display,
+    font: &FontRef,
     nb: &mut notebook::Notebook,
     live_snapshot: &mut Option<Vec<u8>>,
     fresh_page_pending: &mut bool,
@@ -1099,11 +1106,21 @@ fn start_new_writing(
         let page = surf.copy_rect(0, 0, surf.w, SCREEN_H);
         nb.push(transcript::Kind::Reply, SCREEN_H as i32, page);
         surf.fill_rect(0, 0, surf.w, SCREEN_H, WHITE);
+        ui::draw_bar(surf, font, None);
         disp.full_refresh(surf.w, surf.h);
         nb.go_to_last();
         *fresh_page_pending = false;
-        *live_bottom = 60;
+        *live_bottom = ui::CONTENT_TOP;
     }
+}
+
+/// Render the notebook's current page with the top bar + page indicator, then
+/// refresh. Used whenever the reader flips or the view snaps to a saved page.
+fn show_page(surf: &mut Surface, disp: &display::Display, font: &FontRef, nb: &notebook::Notebook) {
+    nb.render_current(surf);
+    let lbl = format!("{} / {}", nb.page() + 1, nb.page_count());
+    ui::draw_bar(surf, font, Some(&lbl));
+    disp.full_refresh(surf.w, surf.h);
 }
 
 /// Render a full reply as typeset Markdown, flowing across pages. A line that
