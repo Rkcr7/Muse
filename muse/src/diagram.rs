@@ -136,9 +136,60 @@ impl Diagram {
         Diagram { cw, ch, cmds }
     }
 
-    /// Height/width ratio of the logical canvas (used to size the tile).
+    /// Tight bounding box (x0, y0, x1, y1) over every drawable command, padded a
+    /// little so strokes and edge labels aren't clipped. This is what we actually
+    /// map onto the page — NOT the declared canvas — so any dead margin the model
+    /// left around its figure (a common source of a big gap above the drawing) is
+    /// cropped away. Falls back to the full canvas if nothing measurable exists.
+    fn bounds(&self) -> (f32, f32, f32, f32) {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut acc = |x: f32, y: f32| {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        };
+        for c in &self.cmds {
+            match c {
+                Cmd::Line(a, b, c2, d) | Cmd::Arrow(a, b, c2, d) => {
+                    acc(*a, *b);
+                    acc(*c2, *d);
+                }
+                Cmd::Poly(pts, _) | Cmd::FillPoly(pts) | Cmd::Curve(pts) => {
+                    for (x, y) in pts {
+                        acc(*x, *y);
+                    }
+                }
+                Cmd::Circle(cx, cy, r) | Cmd::Disc(cx, cy, r) | Cmd::Arc(cx, cy, r, _, _) => {
+                    acc(*cx - *r, *cy - *r);
+                    acc(*cx + *r, *cy + *r);
+                }
+                Cmd::Ellipse(cx, cy, rx, ry) => {
+                    acc(*cx - *rx, *cy - *ry);
+                    acc(*cx + *rx, *cy + *ry);
+                }
+                Cmd::Rect(x, y, ww, hh) | Cmd::Box(x, y, ww, hh) => {
+                    acc(*x, *y);
+                    acc(*x + *ww, *y + *hh);
+                }
+                Cmd::Dot(x, y) | Cmd::Text(x, y, _) => acc(*x, *y),
+                Cmd::Color(_) | Cmd::Width(_) => {}
+            }
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return (0.0, 0.0, self.cw, self.ch);
+        }
+        // Pad ~5% of the larger side so a stroke or centered label sitting on an
+        // edge keeps a little breathing room and isn't shaved off.
+        let pad = (x1 - x0).max(y1 - y0) * 0.05;
+        (x0 - pad, y0 - pad, x1 + pad, y1 + pad)
+    }
+
+    /// Height/width ratio of the drawn content (used to size the tile so the box
+    /// hugs the figure — not the declared canvas).
     pub fn aspect(&self) -> f32 {
-        self.ch / self.cw
+        let (x0, y0, x1, y1) = self.bounds();
+        (y1 - y0) / (x1 - x0)
     }
 
     /// True if it carries nothing drawable (so the caller can skip an empty tile).
@@ -146,13 +197,19 @@ impl Diagram {
         self.cmds.iter().all(|c| matches!(c, Cmd::Color(_) | Cmd::Width(_)))
     }
 
-    /// Render into the page box (x0, y0, w, h). Aspect is preserved via a single
-    /// uniform scale, so circles stay round.
+    /// Render into the page box (x0, y0, w, h). The drawn content (not the raw
+    /// canvas) is uniform-scaled to fit and centered, so circles stay round and
+    /// no dead canvas margin bloats the figure.
     pub fn render(&self, surf: &mut Surface, prose: &FontRef, x0: i32, y0: i32, w: i32, h: i32) {
         let t = theme::theme();
-        let sc = (w as f32 / self.cw).min(h as f32 / self.ch);
-        let px = |lx: f32| x0 + (lx * sc).round() as i32;
-        let py = |ly: f32| y0 + (ly * sc).round() as i32;
+        let (bx0, by0, bx1, by1) = self.bounds();
+        let (bw, bh) = (bx1 - bx0, by1 - by0);
+        let sc = (w as f32 / bw).min(h as f32 / bh);
+        // Center the scaled content within the box (one axis has slack).
+        let ox = x0 as f32 + (w as f32 - bw * sc) / 2.0;
+        let oy = y0 as f32 + (h as f32 - bh * sc) / 2.0;
+        let px = |lx: f32| (ox + (lx - bx0) * sc).round() as i32;
+        let py = |ly: f32| (oy + (ly - by0) * sc).round() as i32;
         let rs = |r: f32| (r * sc).round().max(1.0) as i32;
         let mut color = BLACK;
         let mut wid = (2.5 * sc).round().max(2.0) as i32;

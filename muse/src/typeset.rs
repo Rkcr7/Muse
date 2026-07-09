@@ -78,6 +78,10 @@ const MAX_TILE_H: i32 = 1500;
 const LEADING: f32 = 0.30;
 /// Blank space between blocks.
 const BLOCK_GAP: i32 = 22;
+/// Gap directly above a diagram tile — tighter than a normal block gap so the
+/// figure sits close under the text that introduces it (the tile is already
+/// cropped to its content, so it needs little extra breathing room on top).
+const DIAGRAM_TOP_GAP: i32 = 12;
 
 /// Lay a reply's blocks into rendered lines. `base_px` is prose size; code is
 /// slightly smaller for density. `left`/`max_w` frame the text column.
@@ -196,7 +200,7 @@ pub fn layout(
                 out.push(TLine {
                     line: script::rasterize_line(prose, " ", base_px),
                     x: left + (max_w - w).max(0) / 2,
-                    top_gap: BLOCK_GAP,
+                    top_gap: DIAGRAM_TOP_GAP,
                     code: false,
                     heading: false,
                     color: t.text,

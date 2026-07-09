@@ -121,6 +121,13 @@
       "help": "On (default) shows the color palette below; 'off' renders every reply in plain black."
     },
     {
+      "key": "MUSE_DIAGRAMS",
+      "label": "Diagrams",
+      "kind": "select",
+      "options": ["", "off"],
+      "help": "On (default) lets Muse draw vector diagrams when a question is visual or structural; 'off' removes the ability entirely and every reply stays prose."
+    },
+    {
       "key": "MUSE_BOLD_TEXT",
       "label": "Bold body text",
       "kind": "select",
