@@ -6,6 +6,9 @@
 # Works wherever the bundle is installed: we resolve our own directory rather
 # than hardcoding a path, so dropping this folder into AppLoad just works.
 HERE=$(cd "$(dirname "$0")" && pwd)
+# A folder-push or release-zip install can drop the executable bits; restore
+# them here so Muse launches without a manual `chmod` over SSH.
+chmod +x "$HERE/muse" "$HERE"/*.sh "$HERE/libquill.so" 2>/dev/null
 systemctl is-active --quiet muse-takeover && exit 0
 # ExecStopPost is the safety net the in-script trap can't be: it runs even if
 # muse is SIGKILLed or OOM-killed, so the tablet never stays UI-less.
