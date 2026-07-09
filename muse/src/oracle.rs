@@ -547,12 +547,15 @@ impl HttpOracle {
         let key = std::env::var("MUSE_OPENAI_KEY").map_err(|_| {
             std::io::Error::other("MUSE_OPENAI_KEY not set")
         })?;
+        // Default to Google's Gemini (OpenAI-compatible endpoint) — fast, cheap,
+        // vision-capable Flash models. Override with MUSE_OPENAI_BASE for OpenAI,
+        // OpenRouter, a local server, etc.
         let base = std::env::var("MUSE_OPENAI_BASE")
-            .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
+            .unwrap_or_else(|_| "https://generativelanguage.googleapis.com/v1beta/openai".to_string());
         let base = base.trim_end_matches('/').to_string();
         // A vision-capable default; override with MUSE_OPENAI_MODEL.
         let model = std::env::var("MUSE_OPENAI_MODEL")
-            .unwrap_or_else(|_| "gpt-4o-mini".to_string());
+            .unwrap_or_else(|_| "gemini-3.5-flash".to_string());
         // Thinking models (Gemini 3.x, o-series…) count hidden reasoning
         // tokens against max_tokens: a tight cap starves the visible reply to
         // one sentence (finish_reason=length). The persona already keeps
@@ -561,10 +564,18 @@ impl HttpOracle {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(4000);
-        // Sent as "reasoning_effort" only when set: reasoning models accept it
-        // ("low" ≈ faster first ink), but some providers reject the field on
-        // non-reasoning models, so it must stay out of the default request.
-        let reasoning = std::env::var("MUSE_OPENAI_REASONING").ok();
+        // Sent as "reasoning_effort". Defaults to "medium" (our default Gemini
+        // Flash uses thinking well); override with MUSE_OPENAI_REASONING, or set
+        // it to off/none/empty to omit the field entirely for providers or
+        // non-reasoning models that reject it.
+        let reasoning = std::env::var("MUSE_OPENAI_REASONING")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "medium".to_string());
+        let reasoning = match reasoning.as_str() {
+            "" | "off" | "none" | "no" => None,
+            _ => Some(reasoning),
+        };
         eprintln!(
             "muse: http oracle base={base} model={model} max_tokens={max_tokens} reasoning={}",
             reasoning.as_deref().unwrap_or("-")

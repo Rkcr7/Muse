@@ -191,7 +191,7 @@ That turns on developer mode, installs the AppLoad launcher, and gives you the `
 
 > **Pointing to your tablet:** `remagic` finds it automatically — over the **USB** cable (address `10.11.99.1`) or over **Wi-Fi** once you've run `remagic wifi on`. To force a specific address, prefix any command with `remagic -host <ip> …`.
 
-Muse builds from source in this repo (a Docker cross-toolchain does the work — you don't need a Rust setup). From the repo root, with the tablet plugged in over USB:
+**Muse installs differently from a catalog app like Riddle.** Riddle is prebuilt, so it's a one-line `remagic install riddle`. **Muse isn't in a catalog yet — you build it from this repo and push it** (Docker does the compiling, so you don't need a Rust toolchain). From the repo root, with the tablet plugged in over USB:
 
 ```sh
 # 1. Cross-build the takeover binary + the display engine (Docker)
@@ -243,13 +243,15 @@ Muse works with any provider that speaks the OpenAI **chat-completions** API and
 
 You give `remagic config muse` up to three things:
 
-1. **`MUSE_OPENAI_KEY`** — the key you just created (**required**).
-2. **`MUSE_OPENAI_BASE`** — the endpoint URL — *only if you're not on OpenAI* (see the per-provider values below).
-3. **`MUSE_OPENAI_MODEL`** — the model id from the "Find model ids" page above.
+1. **`MUSE_OPENAI_KEY`** — the key you created (**required**).
+2. **`MUSE_OPENAI_BASE`** — the endpoint URL — *only if you're not using Gemini* (the default).
+3. **`MUSE_OPENAI_MODEL`** — the model id — *only to pick a different model*.
 
-#### 👍 Recommended: Google Gemini Flash
+> ⭐ **Muse defaults to Google Gemini.** If you use a **Gemini key**, just paste the key and you're done — the base URL, model (`gemini-3.5-flash`), and effort (`medium`) are already set for you. Use the base/model fields only to switch to OpenAI, OpenRouter, etc.
 
-Gemini's Flash models are fast, cheap, genuinely smart, and see images well — a great fit for the pen-and-pause loop. Both use the OpenAI-compatible endpoint below and **medium** thinking:
+#### 👍 The default: Google Gemini Flash
+
+Gemini's Flash models are fast, cheap, genuinely smart, and see images well — a great fit for the pen-and-pause loop, which is why Muse uses them out of the box. Both use the OpenAI-compatible endpoint below and **medium** thinking:
 
 | Goal | `MUSE_OPENAI_MODEL` | `MUSE_OPENAI_REASONING` |
 |---|---|---|
@@ -269,9 +271,9 @@ MUSE_OPENAI_REASONING=medium
 | Variable | What it does |
 |---|---|
 | `MUSE_OPENAI_KEY` | Your API key (**required** for the HTTP backend). |
-| `MUSE_OPENAI_BASE` | Endpoint base URL. Default `https://api.openai.com/v1`. |
-| `MUSE_OPENAI_MODEL` | Model id. Must be vision-capable. Default `gpt-4o-mini`. |
-| `MUSE_OPENAI_REASONING` | `reasoning_effort` for reasoning models (`low`/`medium`/`high`). |
+| `MUSE_OPENAI_BASE` | Endpoint base URL. Default `…/v1beta/openai` (**Google Gemini**). |
+| `MUSE_OPENAI_MODEL` | Model id. Must be vision-capable. Default `gemini-3.5-flash`. |
+| `MUSE_OPENAI_REASONING` | `reasoning_effort`. Default `medium`; `low`/`high`, or `off` to omit. |
 | `MUSE_OPENAI_MAX_TOKENS` | Reply cap. Default `4000` — roomy, since thinking models spend hidden reasoning tokens against it. |
 
 <details>
@@ -283,7 +285,7 @@ MUSE_OPENAI_MODEL=gemini-3.5-flash     # balanced; gemini-3.1-flash-lite for ult
 MUSE_OPENAI_REASONING=medium
 ```
 
-See **[Recommended: Google Gemini Flash](#-recommended-google-gemini-flash)** above.
+See **[The default: Google Gemini Flash](#-the-default-google-gemini-flash)** above.
 </details>
 
 ### Appearance & behavior
