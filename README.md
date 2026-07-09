@@ -10,10 +10,6 @@ A conversational AI that lives on your **reMarkable Paper Pro**. No keyboard, no
 
 <br>
 
-![A handwritten question answered with prose and a diagram](docs/img/showcase-reply.png)
-
-<br>
-
 ![Platform](https://img.shields.io/badge/device-reMarkable_Paper_Pro-black)
 ![Built with Rust](https://img.shields.io/badge/built_with-Rust-000000?logo=rust)
 ![Runs on remagic](https://img.shields.io/badge/runs_on-remagic-8A2BE2)
@@ -31,54 +27,21 @@ It began as a fork of **[Riddle](https://github.com/MaximeRivest/riddle)** — t
 
 ---
 
-## See it
+## Contents
 
-Every image below is **real Muse output**, rendered by the app's own engine — the same way it appears on the tablet's color e-ink.
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-**Answers, richly typeset**
-
-Headings, bold, lists and code are laid out and colored on the page — like a beautifully formatted study note, in a flowing hand.
-
-![A comparison table rendered on the page](docs/img/showcase-table.png)
-
-</td>
-<td width="50%" valign="top">
-
-**Tables that wrap and grow**
-
-Real grids with shaded headers and dark, legible cells. A cell can hold a word or a whole sentence — it wraps and the row grows to fit.
-
-![A decision tree with white labels on colored boxes](docs/img/showcase-diagram.png)
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-**Diagrams that draw themselves**
-
-When a picture explains it better, Muse composes a real vector figure — nodes, arrows, curves, filled shapes and labels — in color.
-
-![A labeled water-cycle scene](docs/img/showcase-science.png)
-
-</td>
-<td width="50%" valign="top">
-
-**Several visuals in one answer**
-
-A reply can carry prose, a diagram *and* a table — each planned and drawn with full care, flowing across pages as needed.
-
-![A family tree beside a birth-year table](docs/img/showcase-tree-table.png)
-
-</td>
-</tr>
-</table>
-
-> 📺 **Demo videos and on-device photos are coming** — this section will grow with real footage of Muse in use.
+- [Features](#features)
+- [The interface & controls](#the-interface--controls)
+- [Requirements](#requirements)
+- [Install](#install)
+  - [Step 1 — Get remagic on your tablet](#step-1--get-remagic-on-your-tablet)
+  - [Step 2 — Install Muse](#step-2--install-muse)
+  - [Step 3 — Add your model key](#step-3--add-your-model-key)
+- [Configuration](#configuration)
+  - [Getting an API key and a model](#getting-an-api-key-and-a-model)
+- [How it works](#how-it-works)
+- [Build from source](#build-from-source)
+- [Lineage & credits](#lineage--credits)
+- [License](#license)
 
 ---
 
@@ -209,9 +172,9 @@ That's it — Muse **restores its own executable bits on launch**, so there's no
 For the latest code or your own changes. Note this **differs from a catalog app like Riddle** — Riddle is prebuilt (`remagic install riddle`), whereas here you compile Muse yourself (Docker does the work, so no Rust setup) and push it. From the repo root, tablet connected:
 
 ```sh
-bash apps/muse/build/muse-build.sh apps/muse muse   # cross-build (Docker)
-bash apps/muse/muse/scripts/make-bundle.sh          # stage dist/muse/
-remagic install apps/muse/muse/dist/muse            # push to the tablet
+bash build/muse-build.sh . muse         # cross-build (Docker)
+bash muse/scripts/make-bundle.sh        # stage muse/dist/
+remagic install muse/dist/muse          # push to the tablet
 ```
 
 Then **AppLoad → Reload → Muse**.
@@ -335,9 +298,9 @@ Module map lives in [`muse/src/`](muse/src) — `main.rs` (state machine), `orac
 The one dependency is Docker (it holds the reMarkable cross-toolchain). The loop:
 
 ```sh
-bash apps/muse/build/muse-build.sh apps/muse muse   # cross-build (aarch64)
-bash apps/muse/muse/scripts/make-bundle.sh          # stage dist/muse/
-remagic install apps/muse/muse/dist/muse            # push to tablet
+bash build/muse-build.sh . muse         # cross-build (aarch64)
+bash muse/scripts/make-bundle.sh        # stage muse/dist/
+remagic install muse/dist/muse          # push to tablet
 ```
 
 Run the unit tests with `cargo test` inside the same image, or off-device, render a reply to a PNG without a tablet:
@@ -347,7 +310,7 @@ muse --reply-test reply.md out.png     # a whole Markdown reply → image
 muse --draw-test  figure.draw out.png  # a single ```draw block → image
 ```
 
-(Those two modes produced every image in the gallery above.)
+(Both render the app's real output to an image without a tablet — handy for testing layout, diagrams, and tables.)
 
 ---
 
@@ -366,7 +329,7 @@ And, of course, **reMarkable** for the extraordinary paper-like device.
 
 ## License
 
-**MIT** — see [LICENSE](../../LICENSE). Muse installs and builds on third-party software under their own licenses and does not redistribute reMarkable's proprietary components.
+**MIT** — see [LICENSE](LICENSE). Muse installs and builds on third-party software under their own licenses and does not redistribute reMarkable's proprietary components.
 
 ## Disclaimer
 
