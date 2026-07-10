@@ -1,7 +1,7 @@
 {
   "id": "muse",
   "name": "Muse",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Write with the pen — Muse reads it and writes back, fast, and remembers the conversation.",
   "application": "appload-launch.sh",
   "qtfb": false

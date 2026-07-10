@@ -78,7 +78,7 @@ impl TLine {
 }
 
 /// Tallest a diagram tile may be (keeps a figure within a single page).
-const MAX_TILE_H: i32 = 1500;
+const MAX_TILE_H: i32 = 1900;
 
 /// Extra leading between consecutive lines, as a fraction of text size.
 const LEADING: f32 = 0.30;

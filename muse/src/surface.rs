@@ -28,19 +28,52 @@ pub const BLACK: u16 = 0x0000;
 /// Old ink: how the diary writes its memories (a readable e-ink gray).
 pub const FADED: u16 = 0x7BCF;
 
-// Colors (RGB565) for the Gallery 3 color panel — used by the color-commit
-// render for headings and code syntax. FULLY saturated so the color pigment
-// develops brightly on white e-paper (half-bright values render washed-out).
-pub const BLUE: u16 = 0x001F; // headings (h1), links
-pub const RED: u16 = 0xF800; // keywords (bright red)
-pub const GREEN: u16 = 0x07E0; // strings (bright green)
-pub const ORANGE: u16 = 0xFD20; // numbers, list bullets (bright orange)
-pub const PURPLE: u16 = 0xF81F; // function names, h2 (bright magenta)
-pub const TEAL: u16 = 0x0567; // comments, code rule (saturated teal)
-pub const INDIGO: u16 = 0x780F; // h3, inline code (deep violet)
-pub const CRIMSON: u16 = 0xF80D; // bold emphasis (hot pink-red)
-pub const BULLET: u16 = 0x001F; // list markers (vivid blue — brightest on panel)
-pub const SEPIA: u16 = 0x8A22; // the reader's own words (warm ink brown, distinct)
+// ---------------------------------------------------------------------------
+// The Gallery 3 palette, derived (not guessed) from reMarkable's own ICC profile.
+//
+// The panel is SUBTRACTIVE cyan/magenta/yellow/white particle ink. It reaches
+// ~20,000 colours, but only by DITHERING over an AREA. A thin stroke or a small
+// glyph has no room to halftone, so ink lands on a native colour — which is why
+// the stock app offers just nine pens.
+//
+// Two numbers decide whether a colour works, and both come from soft-proofing
+// the input RGB through the profile:
+//   * chroma  — how colourful it actually appears (the panel is very muted)
+//   * contrast against white paper = 100 - L
+// "Pop" is the product. Measured:
+//        chroma  contrast   pop
+//   blue   45.9      53.6  24.6   <- by far the strongest colour on this panel
+//   violet 33.7      37.5  12.7
+//   cyan   28.6      35.9  10.3
+//   magenta 25.9     31.4   8.2
+//   rose   21.9      32.1   7.0
+//   green  17.9      27.3   4.9
+//   orange 18.6      16.9   3.1   <- FILL ONLY
+//   yellow 26.5       5.0   1.3   <- vivid, but L=95: invisible as a thin line
+//
+// So YELLOW and ORANGE are genuinely colourful yet have almost no contrast on
+// white: superb as fills, useless as text, lines or arrows. Everything else is
+// pairwise >= dE 12 apart, so the reader can always tell two roles apart.
+// ---------------------------------------------------------------------------
+pub const BLUE: u16 = 0x001F; // #0000ff -> #4d6bb8  pop 24.6 (strongest)
+pub const VIOLET: u16 = 0x797F; // #782dff -> #9491cd  pop 12.7
+pub const CYAN: u16 = 0x3C3F; // #3c87ff -> #7d9dce  pop 10.3
+pub const MAGENTA: u16 = 0xD35F; // #d269ff -> #ba9dc8  pop 8.2
+pub const ROSE: u16 = 0xF810; // #ff0087 -> #c898ae  pop 7.0 (the warm accent)
+pub const GREEN: u16 = 0x07E0; // #00ff00 -> #abb797  pop 4.9
+pub const YELLOW: u16 = 0xF660; // FILL ONLY — vivid (C 26.5) but L 95
+pub const ORANGE: u16 = 0xFAC0; // FILL ONLY — L 83; web orange (#FFA500) reads as yellow
+
+// Legacy names kept as aliases so callers keep compiling; each points at the
+// nearest colour the panel can actually resolve.
+pub const RED: u16 = ROSE; // true red soft-proofs to a pale mauve (L 77) — use rose
+pub const PURPLE: u16 = MAGENTA;
+pub const INDIGO: u16 = VIOLET;
+pub const TEAL: u16 = CYAN; // old 0x0567 "teal" was indistinguishable from gray
+pub const CRIMSON: u16 = ROSE;
+pub const DARKGREEN: u16 = GREEN; // dark greens collapse to gray (chroma 10.5)
+pub const BULLET: u16 = BLUE; // list markers — the panel's strongest hue
+pub const SEPIA: u16 = ROSE; // your own words: the only warm the panel renders
 
 #[inline]
 fn expand565(c: u16) -> (u8, u8, u8) {

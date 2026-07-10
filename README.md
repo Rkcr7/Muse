@@ -61,9 +61,11 @@ It began as a fork of **[Riddle](https://github.com/MaximeRivest/riddle)** — t
 - Every colour, the reply font, and text size are **yours to change**.
 
 ### 📐 A vector-diagram engine
-- The model emits a compact drawing language; Muse renders a **true vector figure** — lines, arrows, open/closed/filled polygons, bezier curves, circles, arcs, and centered text labels — in color.
+- The model emits a compact drawing language; Muse renders a **true vector figure** — lines, arrows with solid heads, open/closed/filled polygons, bezier curves, circles, ellipses, arcs, rounded rectangles, **real pie slices**, dashed strokes, and centered text labels — in color.
 - **Style adapts to the subject**: a precise *technical diagram* for structures and science, a clean *chart* for data, a friendly *illustration* for objects and art.
-- Figures are **auto-cropped and composed** to sit tidily inside the answer.
+- **Labels always win.** Every label is painted after the shapes and ringed with a contrasting halo, so no edge, arrow or fill can ever swallow it — whatever order the model drew things in.
+- **Colors that survive e-ink.** The palette is soft-proofed through reMarkable's own ICC profile. Yellow and orange are vivid as *fills* but invisible as thin lines, so a warm stroke is quietly redrawn in red rather than disappearing.
+- Figures are **auto-cropped and composed** to sit tidily inside the answer — label widths included, so a long callout is never shaved off the edge.
 
 ### 🧮 Native tables
 - A real grid with **auto-sized columns**, a **shaded header**, and **dark, legible** text.
@@ -245,7 +247,8 @@ MUSE_OPENAI_REASONING=medium
 | `MUSE_OPENAI_BASE` | Endpoint base URL. Default `…/v1beta/openai` (**Google Gemini**). |
 | `MUSE_OPENAI_MODEL` | Model id. Must be vision-capable. Default `gemini-3.5-flash`. |
 | `MUSE_OPENAI_REASONING` | `reasoning_effort`. Default `medium`; `low`/`high`, or `off` to omit. |
-| `MUSE_OPENAI_MAX_TOKENS` | Reply cap. Default `6000` — roomy, since thinking models spend hidden reasoning tokens against it. |
+| `MUSE_OPENAI_MAX_TOKENS` | Reply cap. Default `16000` — roomy, so long multi-figure answers are never truncated. |
+| `MUSE_OPENAI_TEMPERATURE` | Sampling randomness `0.0`–`2.0`. Default `0.6` (steadier diagram coordinates); `off` omits the field. |
 
 <details>
 <summary><b>Example: Google Gemini (OpenAI-compatible)</b></summary>

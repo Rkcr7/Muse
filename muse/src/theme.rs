@@ -8,7 +8,7 @@
 //! writer make body prose and/or code heavier (darker-reading on the color
 //! panel), and a master switch turns all color off (everything black).
 
-use crate::surface::{BLACK, BLUE, BULLET, CRIMSON, GREEN, INDIGO, PURPLE, RED, SEPIA, TEAL};
+use crate::surface::{BLACK, BLUE, CYAN, FADED, GREEN, MAGENTA, ROSE, VIOLET};
 use std::sync::OnceLock;
 
 /// The resolved theme. `u16`s are RGB565, ready to hand to the surface.
@@ -46,7 +46,7 @@ pub fn theme() -> &'static Theme {
 impl Theme {
     fn from_env() -> Self {
         let c = |key: &str, default: u16| -> u16 {
-            std::env::var(key).ok().and_then(|v| parse_color(&v)).unwrap_or(default)
+            std::env::var(key).ok().and_then(|v| parse_color(&v).or_else(|| crate::diagram::color_of(&v))).unwrap_or(default)
         };
         let colors_on = !matches!(
             std::env::var("MUSE_COLORS").ok().as_deref(),
@@ -55,18 +55,18 @@ impl Theme {
         Theme {
             text: c("MUSE_COLOR_TEXT", BLACK),
             heading1: c("MUSE_COLOR_HEADING", BLUE),
-            heading2: c("MUSE_COLOR_HEADING2", INDIGO),
-            heading3: c("MUSE_COLOR_HEADING3", TEAL),
-            keyword: c("MUSE_COLOR_KEYWORD", RED),
+            heading2: c("MUSE_COLOR_HEADING2", VIOLET),
+            heading3: c("MUSE_COLOR_HEADING3", CYAN),
+            keyword: c("MUSE_COLOR_KEYWORD", ROSE),
             string: c("MUSE_COLOR_STRING", GREEN),
-            number: c("MUSE_COLOR_NUMBER", BLUE),
-            function: c("MUSE_COLOR_FUNCTION", PURPLE),
-            comment: c("MUSE_COLOR_COMMENT", TEAL),
-            bullet: c("MUSE_COLOR_BULLET", BULLET),
-            inline_code: c("MUSE_COLOR_INLINE_CODE", INDIGO),
-            bold: c("MUSE_COLOR_BOLD", CRIMSON),
-            code_rule: c("MUSE_COLOR_CODE_RULE", TEAL),
-            you: c("MUSE_COLOR_YOU", SEPIA),
+            number: c("MUSE_COLOR_NUMBER", CYAN),
+            function: c("MUSE_COLOR_FUNCTION", MAGENTA),
+            comment: c("MUSE_COLOR_COMMENT", FADED),
+            bullet: c("MUSE_COLOR_BULLET", BLUE),
+            inline_code: c("MUSE_COLOR_INLINE_CODE", MAGENTA),
+            bold: c("MUSE_COLOR_BOLD", ROSE),
+            code_rule: c("MUSE_COLOR_CODE_RULE", VIOLET),
+            you: c("MUSE_COLOR_YOU", ROSE),
             bold_text: env_flag_on("MUSE_BOLD_TEXT"),
             bold_tokens: env_flag_on("MUSE_BOLD_TOKENS"),
             colors_on,

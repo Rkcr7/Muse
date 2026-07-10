@@ -222,11 +222,17 @@ impl Oracle {
 /// exists and simply answers in prose.
 const DIAGRAM_GUIDE: &str = "VISUAL DIAGRAMS — when a picture explains better than words (a data structure, geometry figure, flowchart, process, graph, chart, network, tree, timeline, mechanism, map, or any spatial/structural idea), INCLUDE one using a ```draw block. Decide for yourself when it genuinely helps, and you may include several. MATCH THE STYLE TO THE REQUEST — there is no single right look, so first decide what KIND of thing is being asked for and draw it that way:
   - A structure, process, mechanism, data-structure, network, anatomy, circuit, or scientific concept -> a precise, well-labeled TECHNICAL DIAGRAM: show the parts and relationships that carry meaning (structure, flow directions, correct labels, key quantities), laid out so no leader line or label collides.
-  - Data or a comparison (chart, breakdown, metric) -> a clean, MINIMAL CHART: label every value with BOTH its number and its name, keep the axes and legend tidy, and add nothing redundant (no extra trend line over bars that already show the value, no heavy dark panels).
+  - Data or a comparison (chart, breakdown, metric) -> a clean, MINIMAL CHART: every value carries BOTH its number and its name — together on the mark itself, or paired in the legend (\"Chrome 64%\"), but never a name with no number anywhere; keep the axes and legend tidy, and add nothing redundant (no extra trend line over bars that already show the value, no heavy dark panels).
   - An object, animal, scene, or anything playful or artistic (a house, a cat for a child, a birthday cake) -> a friendly VECTOR ILLUSTRATION: warm colors, character, a little background — and NO labels, arrows, callouts, legends, or tables. It is a picture, not a diagram; do not annotate it.
 Whatever the mode, favor clarity and clean composition: include what carries meaning (or what makes the picture read), leave room to breathe, and never crowd the canvas — complete and clean, not maximal.
 
-THINK BEFORE YOU DRAW — first brief the piece to yourself the way an expert illustrator would: what is this diagram FOR and what must the reader take away; what are ALL the parts that carry meaning; what is the cleanest arrangement so none collide; what color and label does each get, and exactly where. Reason it through in full — take all the thought you need, a great diagram is worth it — then emit the commands. Choose a `canvas W H` big enough that nothing is cramped. If the answer calls for MORE THAN ONE visual — whether several diagrams, several tables, or a mix — give EACH its own full planning pass: know exactly why it is there and what it must show, and design it just as carefully as the first. Never coast on a later figure or table or simplify it because you already made one; every single one must be as complete, correct, detailed, and beautiful as if it were the only one. Coordinates live in the box you set with `canvas W H` (x goes right, y goes DOWN; default 400x300); the figure is auto-cropped and centered, so you never add outer margins.\n\nCommands (ONE per line):\ncolor NAME   (black white gray lightgray red crimson orange yellow gold brown green darkgreen lime teal cyan blue navy skyblue violet magenta pink, or a #rrggbb hex)\nwidth N\nline x1 y1 x2 y2\narrow x1 y1 x2 y2            (arrowhead at x2,y2)\npoly x1 y1 x2 y2 ...         (open polyline; good for single-line art)\npolygon x1 y1 x2 y2 ...      (closed outline)\nfillpoly x1 y1 x2 y2 ...     (solid filled shape; also draws pie slices/wedges)\ncurve x1 y1 cx cy x2 y2      (smooth quadratic curve; 8 numbers = cubic S-curve)\ncircle cx cy r\ndisc cx cy r                (filled circle)\nellipse cx cy rx ry\nrect x y w h\nbox x y w h                 (filled rectangle)\narc cx cy r a0 a1           (arc, angles in degrees)\ndot x y\ntext x y \"label\"            (centered at x,y)\n\nRULES for a clean, correct, beautiful figure:\n- DRAW ORDER: background and connecting lines/edges FIRST, then shapes, then LABELS LAST — so text always sits on top and is never painted over by a later shape or arrow.\n- LABELS: before every `text`, set a color that stands out from what's under it — `color white` on a dark/filled shape, `color black` on a light one; NEVER leave a label the same color as its shape (a green disc with a green label is invisible). Keep each label CLEAR of lines and arrows so no stroke crosses the text, and don't let two labels touch — nudge them apart. If a shape is too thin or small for its label (a pyramid apex, a narrow tier, a small slice), put the label OUTSIDE it with a short leader line. Give a chart's axis titles their own space, away from the tick numbers. A legend or callout box gets its own explicit text color, never the last one used.\n- FIT & SPACING: make each box big enough for its text, and leave a clear gap between neighboring shapes so they never overlap.\n- STAY IN BOUNDS: keep every coordinate, center, and radius INSIDE the `canvas W H` you declared, so nothing bleeds off the figure.\n- REALISTIC COLOR: use the palette meaningfully — yellow sun, brown wood/soil, white or gray clouds, blue water, and the exact color asked for (a \"red\" heart is red, not pink). Don't pair `teal` with `green` (too close); pick clearly different hues.\n- PLAIN LABELS: ASCII only — no degree sign (write \"deg\"), no symbols or arrows inside a label; avoid ambiguous ALL-CAPS.\n\nExample — two nodes with WHITE labels on filled discs (note the color reset before each label):\n```draw\ncanvas 320 120\ncolor gray\narrow 96 60 144 60\ncolor blue\ndisc 60 60 34\ncolor white\ntext 60 60 \"A\"\ncolor teal\ndisc 220 60 34\ncolor white\ntext 220 60 \"B\"\n```\n\nTABLES — for a comparison, schedule, spec sheet, or any row/column data, use a ```table block (do NOT hand-draw a grid). Each line is one row of cells separated by `|`; the FIRST row is the header. Columns auto-size and the text is centered and legible. Cells can hold as much as they need — a word, a phrase, or a full sentence or two; long cells WRAP onto several lines and the row grows to fit, so write the complete, detailed answer in each cell instead of abbreviating or cramming:\n```table\n| Feature | Free | Pro |\n| Price | $0 | $9/mo |\n| Storage | 2 GB | 1 TB |\n| Support | Email | 24/7 |\n```\nSo, in addition to the Markdown list above, you may use ```draw diagrams and ```table tables.";
+THINK BEFORE YOU DRAW — first brief the piece to yourself the way an expert illustrator would: what is this diagram FOR and what must the reader take away; what are ALL the parts that carry meaning; what is the cleanest arrangement so none collide; what color and label does each get, and exactly where. Reason it through in full — take all the thought you need, a great diagram is worth it — then emit the commands. Choose a `canvas W H` big enough that nothing is cramped. If the answer calls for MORE THAN ONE visual — whether several diagrams, several tables, or a mix — give EACH its own full planning pass: know exactly why it is there and what it must show, and design it just as carefully as the first. Never coast on a later figure or table or simplify it because you already made one; every single one must be as complete, correct, detailed, and beautiful as if it were the only one. Coordinates live in the box you set with `canvas W H` (x goes right, y goes DOWN; default 400x300); the figure is auto-cropped and centered, so you never add outer margins.\n\nCommands (ONE per line):\ncolor NAME   — the colours this e-paper can truly tell apart:
+   anywhere (text, lines, arrows, labels, fills): black, white, gray, blue, violet, cyan, magenta, red, green
+   FILLS ONLY (vivid as an area, but almost no contrast on white, so never a line or a label): yellow, orange
+   blue is the strongest colour here. Other names (navy, teal, gold, brown, pink, purple...) fold onto the nearest of these; a #rrggbb hex also works.
+width N                      (stroke weight, and it carries meaning: hairline for guides, thicker for the main flow)\ndash N                       (dashed strokes from here on — hidden edges, guides, gridlines; `solid` turns it off)\ntextsize N                   (label height; omit it for the automatic size)\nline x1 y1 x2 y2\narrow x1 y1 x2 y2            (solid arrowhead at x2,y2, sized from the current width)\npoly x1 y1 x2 y2 ...         (open polyline; good for single-line art)\npolygon x1 y1 x2 y2 ...      (closed outline)\nfillpoly x1 y1 x2 y2 ...     (solid filled shape)\ncurve x1 y1 cx cy x2 y2      (smooth quadratic curve; 8 numbers = cubic S-curve)\ncircle cx cy r\ndisc cx cy r                (filled circle)\nellipse cx cy rx ry\nrect x y w h\nrrect x y w h r             (rounded rectangle — softer boxes for nodes and cards)\nbox x y w h                 (filled rectangle)\narc cx cy r a0 a1           (arc outline, angles in degrees)\nwedge cx cy r a0 a1         (FILLED pie slice — use for pie/donut charts; never fake one with fillpoly)\ndot x y\ntext x y \"label\"            (centered at x,y; haloed, and always painted on top of every shape)\n\nRULES for a clean, correct, beautiful figure:\n- DRAW ORDER: background and connecting lines/edges FIRST, then the shapes on top. Labels look after themselves: every `text` is painted after all the shapes and ringed with a contrasting halo, whatever order you emit it in. So compose for a clean layout, never to protect the text.\n- LABELS: before every `text`, set a color that stands out from what's under it — `color white` on a dark/filled shape, `color black` on a light one; NEVER leave a label the same color as its shape (a green disc with a green label is invisible). Keep each label CLEAR of lines and arrows so no stroke crosses the text, and don't let two labels touch — nudge them apart. If a shape is too thin or small for its label (a pyramid apex, a narrow tier, a small slice), put the label OUTSIDE it with a short leader line. Give a chart's axis titles their own space, away from the tick numbers. A legend or callout box gets its own explicit text color, never the last one used.\n- FIT & SPACING: make each box big enough for its text, and leave a clear gap between neighboring shapes so they never overlap.\n- WEIGHT & LINE STYLE carry meaning — do not draw everything at one width. Use a hairline (`width 1`) for guides, axes, gridlines and leader lines; the default for ordinary connectors; and a heavier stroke (`width 4`+) for the main flow, the highlighted path, or a boundary. Arrowheads size themselves from the current width, so a slim connector gets a slim head and a heavy flow a bold one. Use `dash` for anything implied rather than actual — hidden edges, planned steps, groupings, gridlines — and `solid` to go back.\n- PICK THE RIGHT PRIMITIVE: a pie or donut chart is `wedge`, never a hand-rolled `fillpoly`; rounded nodes and cards are `rrect`; a smooth path is `curve`, not a chain of short lines. A connector that means flow, causation or a next step is an `arrow` — never a bare `line`, and never a `line` with a `dot` stuck on the end. A marker that sits ON a line (a planet on its orbit, a point on a curve, a stop on a route) needs a colour that contrasts with that line, or it dissolves into it. The closer the primitive matches the intent, the cleaner the figure.\n- STAY IN BOUNDS: keep every coordinate, center, and radius INSIDE the `canvas W H` you declared, so nothing bleeds off the figure.\n- REALISTIC COLOR: use the palette meaningfully — a yellow sun, orange wood or soil, gray clouds, blue water, a red heart — and the exact colour the reader asked for. Remember yellow and orange are FILLS: a yellow sun is a yellow `disc`, but its rays must be drawn in a colour that shows. Every name maps to one of the twelve, so two things that must differ should differ by hue (blue vs red vs green vs violet), never by shade.\n- PLAIN LABELS: ASCII only — no degree sign (write \"deg\"), no symbols or arrows inside a label; avoid ambiguous ALL-CAPS.
+- E-INK COLOR: this page is cyan/magenta/yellow e-paper. It only reaches many colours by DITHERING over an AREA, and a thin stroke or a small label has no room to dither. So use YELLOW and ORANGE only to FILL shapes (`disc`, `box`, `fillpoly`, `wedge`, `dot`). Asked for as a line, an outline, an arrow or label text they would vanish into the white page, so they come out RED instead — do not lean on that, simply choose a colour that shows. Every other colour works anywhere. Separate elements by clearly different HUES (saturation washes out): blue, violet, cyan, magenta, red, green are all distinct. Label text is black, or white on a dark fill.
+- NEVER SKIMP: include every part the question asks for, and when an answer genuinely needs several figures, draw them ALL, each fully detailed and individually planned. Reply length is not a constraint — a rich, complete figure always beats a short one. Do not simplify, abbreviate, or drop a figure to save space.\n\nExample — two nodes with WHITE labels on filled discs (note the color reset before each label):\n```draw\ncanvas 320 120\ncolor gray\narrow 96 60 144 60\ncolor blue\ndisc 60 60 34\ncolor white\ntext 60 60 \"A\"\ncolor violet\ndisc 220 60 34\ncolor white\ntext 220 60 \"B\"\n```\n\nTABLES — for a comparison, schedule, spec sheet, or any row/column data, use a ```table block (do NOT hand-draw a grid). Each line is one row of cells separated by `|`; the FIRST row is the header. Columns auto-size and the text is centered and legible. Cells can hold as much as they need — a word, a phrase, or a full sentence or two; long cells WRAP onto several lines and the row grows to fit, so write the complete, detailed answer in each cell instead of abbreviating or cramming:\n```table\n| Feature | Free | Pro |\n| Price | $0 | $9/mo |\n| Storage | 2 GB | 1 TB |\n| Support | Email | 24/7 |\n```\nSo, in addition to the Markdown list above, you may use ```draw diagrams and ```table tables.";
 
 /// Whether the model is taught the ```draw diagram language. Config:
 /// MUSE_DIAGRAMS — on by default; set to 0/off/false/no to disable, and the
@@ -290,6 +296,37 @@ fn turn_text(ctx: &TurnContext) -> String {
         "Recent pages (newest first):\n{}\n\nReply to what is written on the page.",
         ctx.catalog_lines.join("\n")
     )
+}
+
+/// Muse's default sampling temperature. Steadier than a provider's usual 1.0:
+/// a diagram is coordinate math, and it drifts (colliding labels, off-canvas
+/// arcs) when the model samples loosely.
+pub const DEFAULT_TEMPERATURE: f32 = 0.6;
+
+/// Sampling temperature from `MUSE_OPENAI_TEMPERATURE`:
+/// * unset                → the default
+/// * `off` / `none` / ``  → `None`, so the field is omitted entirely (some
+///   reasoning models reject any temperature but 1)
+/// * a number in `0.0..=2.0` → that value
+/// * anything else        → the default, with a warning. A typo must never
+///   silently make the model wildly random, nor hard-fail the request.
+fn parse_temperature(raw: Option<String>) -> Option<f32> {
+    let Some(raw) = raw else {
+        return Some(DEFAULT_TEMPERATURE);
+    };
+    let v = raw.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "" | "off" | "none" | "no" => None,
+        _ => match v.parse::<f32>() {
+            Ok(t) if t.is_finite() && (0.0..=2.0).contains(&t) => Some(t),
+            _ => {
+                eprintln!(
+                    "muse: MUSE_OPENAI_TEMPERATURE {raw:?} is not 0.0..=2.0 or 'off'; using {DEFAULT_TEMPERATURE}"
+                );
+                Some(DEFAULT_TEMPERATURE)
+            }
+        },
+    }
 }
 
 /// Replace every ```draw block with a one-line placeholder. A figure's commands
@@ -581,6 +618,7 @@ pub struct HttpOracle {
     model: String,
     max_tokens: u32,
     reasoning: Option<String>, // "reasoning_effort" value, e.g. "low"
+    temperature: Option<f32>,  // "temperature" value; None omits the field
     remember: bool,
     // Built once and reused across turns so the TLS/TCP connection stays warm
     // (keep-alive) — turns 2+ skip the handshake, the biggest per-turn latency
@@ -609,7 +647,7 @@ impl HttpOracle {
         let max_tokens = std::env::var("MUSE_OPENAI_MAX_TOKENS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(6000);
+            .unwrap_or(16000);
         // Sent as "reasoning_effort". Defaults to "medium" (our default Gemini
         // Flash uses thinking well); override with MUSE_OPENAI_REASONING, or set
         // it to off/none/empty to omit the field entirely for providers or
@@ -622,16 +660,22 @@ impl HttpOracle {
             "" | "off" | "none" | "no" => None,
             _ => Some(reasoning),
         };
+        // Sampling temperature. Default 0.6 — steadier than a provider's usual
+        // 1.0, which matters because a diagram is coordinate math and drifts at
+        // high temperature. Set MUSE_OPENAI_TEMPERATURE to off/none/empty to
+        // omit the field entirely (some reasoning models reject it).
+        let temperature = parse_temperature(std::env::var("MUSE_OPENAI_TEMPERATURE").ok());
         eprintln!(
-            "muse: http oracle base={base} model={model} max_tokens={max_tokens} reasoning={}",
-            reasoning.as_deref().unwrap_or("-")
+            "muse: http oracle base={base} model={model} max_tokens={max_tokens} reasoning={} temperature={}",
+            reasoning.as_deref().unwrap_or("-"),
+            temperature.map(|t| t.to_string()).unwrap_or_else(|| "-".into())
         );
         // One warm agent for the whole session (connection pool + keep-alive).
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(std::time::Duration::from_secs(10))
             .timeout_read(std::time::Duration::from_secs(90))
             .build();
-        Ok(Self { base, key, model, max_tokens, reasoning, remember, agent })
+        Ok(Self { base, key, model, max_tokens, reasoning, temperature, remember, agent })
     }
 
     pub fn ask(
@@ -655,6 +699,11 @@ impl HttpOracle {
             .as_deref()
             .map(|r| format!("\"reasoning_effort\":{},", json_quote(r)))
             .unwrap_or_default();
+        // Dropped and retried without if the endpoint rejects it (see below).
+        let temperature_field = self
+            .temperature
+            .map(|t| format!("\"temperature\":{t},"))
+            .unwrap_or_default();
 
         let system = build_persona(self.remember);
         // Conversational memory: recent turns as prior user/assistant pairs.
@@ -672,10 +721,10 @@ impl HttpOracle {
             // models reject "max_tokens" and demand "max_completion_tokens",
             // while many OpenAI-compatible servers only know "max_tokens".
             // Send the widely-supported name first; retry once if corrected.
-            let request = |cap_field: &str| {
+            let request = |cap_field: &str, temp_field: &str| {
                 let body = format!(
                     concat!(
-                        "{{\"model\":{},\"stream\":true,\"{}\":{},{}",
+                        "{{\"model\":{},\"stream\":true,\"{}\":{},{}{}",
                         "\"messages\":[",
                         "{{\"role\":\"system\",\"content\":{}}},",
                         "{}",
@@ -688,6 +737,7 @@ impl HttpOracle {
                     cap_field,
                     max_tokens,
                     reasoning_field,
+                    temp_field,
                     json_quote(&system),
                     history_msgs,
                     json_quote(&user_text),
@@ -707,28 +757,31 @@ impl HttpOracle {
             // 4xx (bar the max_completion_tokens remap) is a hard failure.
             let backoffs = [Duration::from_millis(300), Duration::from_millis(900)];
             let mut attempt = 0usize;
+            // Two provider quirks are recovered from, each at most once (the
+            // guard flips, so the loop can never spin): the token-cap field
+            // name, and an endpoint that refuses any temperature.
+            let mut cap_field = "max_tokens";
+            let mut temp_field = temperature_field.clone();
             let reader = loop {
-                match request("max_tokens") {
+                match request(cap_field, &temp_field) {
                     Ok(r) => break r.into_reader(),
                     Err(ureq::Error::Status(400, r)) => {
-                        // The token-cap field is provider-dependent: OpenAI's
-                        // newest models reject "max_tokens" and demand
-                        // "max_completion_tokens"; retry once under the new name.
                         let detail = r.into_string().unwrap_or_default();
-                        if detail.contains("max_completion_tokens") {
+                        // OpenAI's newest models reject "max_tokens" and demand
+                        // "max_completion_tokens"; retry under the new name.
+                        if cap_field == "max_tokens" && detail.contains("max_completion_tokens") {
                             eprintln!("muse: endpoint wants max_completion_tokens; retrying");
-                            match request("max_completion_tokens") {
-                                Ok(r) => break r.into_reader(),
-                                Err(ureq::Error::Status(code, r)) => {
-                                    let detail = r.into_string().unwrap_or_default();
-                                    let _ = tx.send(Err(format!("http {code}: {}", detail.trim())));
-                                    return;
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(Err(format!("request failed: {e}")));
-                                    return;
-                                }
-                            }
+                            cap_field = "max_completion_tokens";
+                            continue;
+                        }
+                        // Some reasoning models accept only the default
+                        // temperature; drop the field and retry once.
+                        if !temp_field.is_empty()
+                            && detail.to_ascii_lowercase().contains("temperature")
+                        {
+                            eprintln!("muse: endpoint rejected temperature; retrying without it");
+                            temp_field.clear();
+                            continue;
                         }
                         let _ = tx.send(Err(format!("http 400: {}", detail.trim())));
                         return;
@@ -1203,6 +1256,39 @@ mod tests {
     #[test]
     fn format_history_empty_is_empty() {
         assert_eq!(format_history(&[]), "");
+    }
+
+    #[test]
+    fn temperature_defaults_when_unset() {
+        assert_eq!(parse_temperature(None), Some(DEFAULT_TEMPERATURE));
+        assert_eq!(DEFAULT_TEMPERATURE, 0.6);
+    }
+
+    #[test]
+    fn temperature_off_omits_the_field() {
+        for v in ["off", "none", "no", "", "  OFF  "] {
+            assert_eq!(parse_temperature(Some(v.to_string())), None, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn temperature_accepts_valid_range() {
+        assert_eq!(parse_temperature(Some("0".into())), Some(0.0));
+        assert_eq!(parse_temperature(Some("0.9".into())), Some(0.9));
+        assert_eq!(parse_temperature(Some(" 1.5 ".into())), Some(1.5));
+        assert_eq!(parse_temperature(Some("2".into())), Some(2.0));
+    }
+
+    #[test]
+    fn temperature_falls_back_on_garbage_or_out_of_range() {
+        // A typo must never make the model wildly random, nor fail the request.
+        for v in ["abc", "-0.5", "2.1", "99", "NaN", "inf"] {
+            assert_eq!(
+                parse_temperature(Some(v.to_string())),
+                Some(DEFAULT_TEMPERATURE),
+                "{v:?}"
+            );
+        }
     }
 
     #[test]

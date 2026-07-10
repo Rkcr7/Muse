@@ -40,8 +40,23 @@
       "key": "MUSE_OPENAI_MAX_TOKENS",
       "label": "Max tokens",
       "kind": "text",
-      "placeholder": "2000",
-      "help": "Runaway guard. Thinking models count hidden reasoning tokens against it - keep it roomy. Empty = default (6000)."
+      "placeholder": "16000",
+      "help": "Runaway guard. Thinking models count hidden reasoning tokens against it - keep it roomy so long, multi-figure answers are never truncated. Empty = default (16000)."
+    },
+    {
+      "key": "MUSE_OPENAI_TEMPERATURE",
+      "label": "Temperature",
+      "kind": "select",
+      "options": [
+        "",
+        "0",
+        "0.3",
+        "0.6",
+        "0.8",
+        "1.0",
+        "off"
+      ],
+      "help": "Sampling randomness 0.0-2.0. Empty = default (0.6), which keeps diagram coordinates steady. Use off to omit the field for models that reject it."
     },
     {
       "key": "MUSE_EXTRA_INSTRUCTIONS",
@@ -233,100 +248,254 @@
     {
       "key": "MUSE_COLOR_TEXT",
       "label": "Text color",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#000000",
-      "help": "Body text. CSS hex like #000000. Empty = black (max contrast)."
+      "help": "Body text. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (black).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_HEADING",
       "label": "Heading 1 color",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#0000FF",
-      "help": "Top-level (#) headings. Hex. Empty = blue."
+      "help": "Top-level (#) headings. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (blue).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_HEADING2",
       "label": "Heading 2 color",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#7B00FF",
-      "help": "Second-level (##) headings. Empty = violet."
+      "help": "Second-level (##) headings. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (violet).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_HEADING3",
       "label": "Heading 3 color",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#008877",
-      "help": "Third-level (###) headings. Empty = teal."
+      "help": "Third-level (###) headings. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (cyan).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_KEYWORD",
       "label": "Code: keyword",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#FF0000",
-      "help": "Language keywords in code. Empty = red."
+      "help": "Language keywords in code. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (red).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_STRING",
       "label": "Code: string",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#00CC00",
-      "help": "String literals in code. Empty = green."
+      "help": "String literals in code. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (green).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_NUMBER",
       "label": "Code: number",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#0000FF",
-      "help": "Number literals in code. Empty = blue."
+      "help": "Number literals in code. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (cyan).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_FUNCTION",
       "label": "Code: function name",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#FF00FF",
-      "help": "Function/method names in code. Empty = magenta."
+      "help": "Function/method names in code. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (magenta).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_COMMENT",
       "label": "Code: comment",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#008877",
-      "help": "Comments in code. Empty = teal."
+      "help": "Comments in code. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (gray).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_CODE_RULE",
       "label": "Code: side rule",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#008877",
-      "help": "The vertical bar beside code blocks. Empty = teal."
+      "help": "The bar beside code blocks. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (violet).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_BULLET",
       "label": "List bullet",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#0000FF",
-      "help": "Bullet/number markers in lists. Empty = blue."
+      "help": "List bullet/number markers. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (blue).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_INLINE_CODE",
       "label": "Inline code",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#7B00FF",
-      "help": "`inline code` inside prose. Empty = violet."
+      "help": "`inline code` inside prose. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (magenta).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_BOLD",
       "label": "Bold accent",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#FF0066",
-      "help": "**bold** words inside prose. Empty = pink."
+      "help": "**bold** words inside prose. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (red).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_COLOR_YOU",
       "label": "Your words",
-      "kind": "text",
+      "kind": "select",
       "placeholder": "#8B4410",
-      "help": "Your own question (with a pencil marker) in a reopened chat. Empty = sepia/brown."
+      "help": "Pencil marker beside your own question. Pick a colour name (or a #rrggbb hex). On this e-paper blue pops hardest, then violet, cyan, magenta, red, green. Yellow and orange are vivid but have almost no contrast on white, so they are not offered for text. Empty = default (red).",
+      "options": [
+        "",
+        "black",
+        "blue",
+        "violet",
+        "cyan",
+        "magenta",
+        "red",
+        "green",
+        "gray"
+      ]
     },
     {
       "key": "MUSE_PI_BIN_DIR",
