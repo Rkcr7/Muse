@@ -13,28 +13,35 @@
       "key": "MUSE_OPENAI_BASE",
       "label": "API base URL",
       "kind": "text",
-      "placeholder": "https://api.openai.com/v1"
+      "placeholder": "https://api.openai.com/v1",
+      "help": "Endpoint URL. Empty = Google Gemini's OpenAI-compatible endpoint (the default backend)."
     },
     {
       "key": "MUSE_OPENAI_MODEL",
       "label": "Model",
       "kind": "text",
       "placeholder": "gemini-3.5-flash",
-      "help": "Must be vision-capable. A fast model keeps replies instant."
+      "help": "Must be vision-capable. Empty = default (gemini-3.5-flash). A fast model keeps replies instant."
     },
     {
       "key": "MUSE_OPENAI_REASONING",
       "label": "Reasoning effort",
       "kind": "select",
-      "options": ["", "low", "medium", "high"],
-      "help": "Thinking models only (Gemini 3.x, o-series); 'low' starts ink sooner. Leave empty otherwise."
+      "options": [
+        "",
+        "low",
+        "medium",
+        "high",
+        "off"
+      ],
+      "help": "Thinking effort. Empty = default (medium). Use 'off' to omit the field for models/providers that reject it."
     },
     {
       "key": "MUSE_OPENAI_MAX_TOKENS",
       "label": "Max tokens",
       "kind": "text",
       "placeholder": "2000",
-      "help": "Runaway guard. Thinking models count hidden reasoning tokens against it — keep it roomy."
+      "help": "Runaway guard. Thinking models count hidden reasoning tokens against it - keep it roomy. Empty = default (6000)."
     },
     {
       "key": "MUSE_EXTRA_INSTRUCTIONS",
@@ -47,42 +54,109 @@
       "key": "MUSE_REPLY_FONT",
       "label": "Reply font",
       "kind": "select",
-      "options": ["", "DancingScript.ttf", "Caveat-Regular.ttf", "PatrickHand-Regular.ttf", "ShadowsIntoLight-Regular.ttf", "Kalam-Regular.ttf", "GochiHand-Regular.ttf", "IndieFlower-Regular.ttf", "AtkinsonHyperlegible-Regular.ttf"],
-      "help": "How Muse writes replies. Empty = Dancing Script. Kalam covers Hindi/Devanagari; Atkinson Hyperlegible is a clean reading face. Drop your own .ttf in the app's fonts/ folder to add more."
+      "options": [
+        "",
+        "DancingScript.ttf",
+        "Caveat-Regular.ttf",
+        "PatrickHand-Regular.ttf",
+        "ShadowsIntoLight-Regular.ttf",
+        "Kalam-Regular.ttf",
+        "GochiHand-Regular.ttf",
+        "IndieFlower-Regular.ttf",
+        "AtkinsonHyperlegible-Regular.ttf"
+      ],
+      "help": "How Muse writes replies. Empty = default (Kalam). Kalam covers Hindi/Devanagari; Atkinson Hyperlegible is a clean reading face. Drop your own .ttf in the app's fonts/ folder to add more."
     },
     {
       "key": "MUSE_CODE_FONT",
       "label": "Code font",
       "kind": "select",
-      "options": ["", "SpaceMono-Regular.ttf", "CourierPrime-Regular.ttf"],
+      "options": [
+        "",
+        "SpaceMono-Regular.ttf",
+        "CourierPrime-Regular.ttf"
+      ],
       "help": "Monospace face for code blocks. Empty = Space Mono."
     },
     {
       "key": "MUSE_REPLY_PX",
       "label": "Reply text size",
       "kind": "select",
-      "options": ["", "72", "84", "96", "112", "128"],
-      "help": "Bigger = larger handwriting, fewer words per line. Empty = default (96)."
+      "options": [
+        "",
+        "72",
+        "84",
+        "96",
+        "112",
+        "128"
+      ],
+      "help": "Bigger = larger handwriting, fewer words per line. Empty = default (84)."
     },
     {
       "key": "MUSE_FADE_STAGES",
       "label": "Ink fade speed",
       "kind": "select",
-      "options": ["", "3", "6", "10", "14"],
+      "options": [
+        "",
+        "3",
+        "6",
+        "10",
+        "14"
+      ],
       "help": "Lower = snappier fade when ink is drunk/cleared. Empty = default."
     },
     {
       "key": "MUSE_IDLE_COMMIT_MS",
       "label": "Response delay",
       "kind": "select",
-      "options": ["", "1000", "1500", "2000", "2800"],
+      "options": [
+        "",
+        "1000",
+        "1500",
+        "2000",
+        "2800"
+      ],
       "help": "How long to wait after you lift the pen before sending (ms). Lower = faster reply; too low fires mid-thought. Empty = default (2000)."
+    },
+    {
+      "key": "MUSE_PEN_MIN",
+      "label": "Pen thickness (light touch)",
+      "kind": "select",
+      "options": [
+        "",
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "help": "Ink radius in px at the lightest touch; a stroke is 2r+1 px wide. Empty = default (2)."
+    },
+    {
+      "key": "MUSE_PEN_MAX",
+      "label": "Pen thickness (full pressure)",
+      "kind": "select",
+      "options": [
+        "",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6"
+      ],
+      "help": "Ink radius in px when you press hard. Never below the light value. Empty = default (3)."
     },
     {
       "key": "MUSE_STREAM_MS",
       "label": "Streaming speed",
       "kind": "select",
-      "options": ["", "0", "12", "25", "45", "80"],
+      "options": [
+        "",
+        "0",
+        "12",
+        "25",
+        "45",
+        "80"
+      ],
       "help": "Per-line reveal delay as the answer appears (ms). 0 = show instantly; higher = slower, more animated. Empty = default (25)."
     },
     {
@@ -103,7 +177,10 @@
       "key": "MUSE_MEMORY",
       "label": "Remember the conversation",
       "kind": "select",
-      "options": ["", "off"],
+      "options": [
+        "",
+        "off"
+      ],
       "help": "On (default) keeps the conversation so follow-ups continue the thread; 'off' disables memory."
     },
     {
@@ -117,29 +194,41 @@
       "key": "MUSE_COLORS",
       "label": "Colors",
       "kind": "select",
-      "options": ["", "off"],
+      "options": [
+        "",
+        "off"
+      ],
       "help": "On (default) shows the color palette below; 'off' renders every reply in plain black."
     },
     {
       "key": "MUSE_DIAGRAMS",
       "label": "Diagrams",
       "kind": "select",
-      "options": ["", "off"],
+      "options": [
+        "",
+        "off"
+      ],
       "help": "On (default) lets Muse draw vector diagrams when a question is visual or structural; 'off' removes the ability entirely and every reply stays prose."
     },
     {
       "key": "MUSE_BOLD_TEXT",
       "label": "Bold body text",
       "kind": "select",
-      "options": ["", "on"],
-      "help": "Heavier, darker-reading prose (helps on the color panel). Empty = normal weight."
+      "options": [
+        "",
+        "off"
+      ],
+      "help": "On (default) = heavier, darker-reading prose (helps on the color panel). 'off' = normal weight."
     },
     {
       "key": "MUSE_BOLD_TOKENS",
       "label": "Bold code",
       "kind": "select",
-      "options": ["", "on"],
-      "help": "Heavier, punchier syntax-colored code. Empty = normal weight."
+      "options": [
+        "",
+        "off"
+      ],
+      "help": "On (default) = heavier, punchier syntax-colored code. 'off' = normal weight."
     },
     {
       "key": "MUSE_COLOR_TEXT",

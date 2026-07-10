@@ -270,6 +270,8 @@ See **[The default: Google Gemini Flash](#-the-default-google-gemini-flash)** ab
 | `MUSE_BOLD_TEXT` | `on` | Heavier, darker-reading body prose. |
 | `MUSE_BOLD_TOKENS` | `on` | Heavier, punchier syntax-colored code. |
 | `MUSE_STREAM_MS` | `25` | Per-line reveal delay as the reply inks in (0 = instant). |
+| `MUSE_PEN_MIN` | `2` | Ink radius (px) at the lightest touch. A stroke is `2r+1` px wide. |
+| `MUSE_PEN_MAX` | `3` | Ink radius (px) at full pressure — how much the stroke thickens as you press. |
 | `MUSE_MEMORY` | `on` | Remember finished pages on-device and carry recent ones into replies. |
 | `MUSE_EXTRA_INSTRUCTIONS` | — | Standing instructions ("always answer in Hindi", "be concise"). |
 

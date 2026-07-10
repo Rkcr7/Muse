@@ -97,6 +97,29 @@ fn stream_ms() -> u64 {
         .unwrap_or(25)
 }
 
+/// Pen stroke radius in px: the radius at the lightest touch, and at full
+/// pressure — the ink thickens as you press. The brush is integer-radius, so a
+/// radius `r` paints a stroke `2r+1` px wide (1 -> 3px, 2 -> 5px, 3 -> 7px).
+/// Config: MUSE_PEN_MIN (default 2) and MUSE_PEN_MAX (default 3), each clamped
+/// 1..=12, with MAX never below MIN. Read once at startup, never per pen point.
+fn pen_radius_range() -> (i32, i32) {
+    let env = |key: &str, default: i32| {
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .filter(|&v| (1..=12).contains(&v))
+            .unwrap_or(default)
+    };
+    let min = env("MUSE_PEN_MIN", 2);
+    let max = env("MUSE_PEN_MAX", 3).max(min);
+    (min, max)
+}
+
+/// Map a pressure reading in `0..=scale` onto the configured radius range.
+fn pen_radius(pressure: i32, scale: i32, min: i32, max: i32) -> i32 {
+    min + pressure.clamp(0, scale) * (max - min) / scale.max(1)
+}
+
 /// Reply font bytes. The default reply face is **Kalam** (a warm handwriting
 /// font shipped in `fonts/`). Config: MUSE_REPLY_FONT = any .ttf filename in the
 /// app dir (checked in `.` and `fonts/`, since the launcher cd's to the app
@@ -427,6 +450,10 @@ fn run() -> std::io::Result<()> {
     // is kept as a page strip instead of being wiped. Empty until the first
     // turn completes.
     let mut nb = notebook::Notebook::new(SCREEN_H as i32, surf.w * surf.bpp());
+    // Pen thickness, resolved once: the ink radius at the lightest touch and at
+    // full pressure (MUSE_PEN_MIN / MUSE_PEN_MAX).
+    let (pen_min, pen_max) = pen_radius_range();
+
     // Live-page geometry: `live_bottom` is the screen row below the last
     // content on the current page; `reply_y0` is where the reply begins.
     let mut live_bottom: i32 = ui::CONTENT_TOP; // top margin, just below the bar
@@ -840,7 +867,7 @@ fn run() -> std::io::Result<()> {
                         pen_down = true;
                         let d = match s.tool {
                             pen::Tool::Pen => {
-                                let r = 2 + s.pressure * 3 / pen::MAX_PRESSURE;
+                                let r = pen_radius(s.pressure, pen::MAX_PRESSURE, pen_min, pen_max);
                                 user_ink.pen_point(&mut surf, s.x, s.y, r)
                             }
                             pen::Tool::Eraser => user_ink.erase_point(&mut surf, s.x, s.y, 22),
@@ -888,7 +915,7 @@ fn run() -> std::io::Result<()> {
                             }
                         }
                         pen_down = true;
-                        let r = 2 + ev.d.clamp(0, 100) / 45;
+                        let r = pen_radius(ev.d, 100, pen_min, pen_max);
                         let d = user_ink.pen_point(&mut surf, ev.x, ev.y, r);
                         if !d.is_empty() {
                             ink_dirty.add(d.x0, d.y0, 0);
