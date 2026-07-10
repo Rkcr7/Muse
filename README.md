@@ -29,6 +29,7 @@ It began as a fork of **[Riddle](https://github.com/MaximeRivest/riddle)** — t
 
 ## Contents
 
+- [Gallery — see it in action](#gallery--see-it-in-action)
 - [Features](#features)
 - [The interface & controls](#the-interface--controls)
 - [Requirements](#requirements)
@@ -42,6 +43,182 @@ It began as a fork of **[Riddle](https://github.com/MaximeRivest/riddle)** — t
 - [Build from source](#build-from-source)
 - [Lineage & credits](#lineage--credits)
 - [License](#license)
+
+---
+
+## Gallery — see it in action
+
+> Every picture below is a **real photo of the tablet** — Muse's own reply, handwritten back onto e-ink. Nothing here is a mockup or a screenshot from another screen. You write a question with the pen; this is what writes itself back.
+
+### ✍️ You ask by hand — it answers on the page
+
+Write anything, anywhere on the sheet. Muse reads your ink, thinks, and replies in a flowing hand with colour, structure, and — when it helps — a drawing.
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-question-handwritten.jpg" width="100%"><br>
+<sub><b>Your question, in your own hand</b><br>“Can you give me a detailed comparison table b/w RAM &amp; ROM &amp; also CPU &amp; GPU” — read straight off the page.</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-diagram-palindrome.jpg" width="100%"><br>
+<sub><b>…and the answer writes itself back</b><br>A definition, a YES/NO diagram, and (over the next pages) working Python.</sub>
+</td>
+</tr>
+</table>
+
+### 📐 It explains ideas with diagrams
+
+Ask how something works and Muse reasons it out *visually* — data structures, algorithms, mechanisms, processes — laying out the parts and the flow between them.
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-diagram-binary-search.jpg" width="100%"><br>
+<sub><b>Binary search, step by step</b><br>The search window narrows — low / mid / high — until the target is found.</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-diagram-merge-sort.jpg" width="100%"><br>
+<sub><b>Merge sort as a divide-and-conquer tree</b><br>Split down to single elements, then merge back up in order.</sub>
+</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-diagram-bucket-sort.jpg" width="100%"><br>
+<sub><b>Bucket sort — scatter, sort, gather</b><br>Values distributed into buckets, each sorted, then concatenated.</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-diagram-cpu-gpu-ram-rom.jpg" width="100%"><br>
+<sub><b>How a computer's parts talk</b><br>CPU, GPU, RAM and ROM around the system bus.</sub>
+</td>
+</tr>
+</table>
+
+### 🧮 It builds real tables and charts
+
+Comparisons, spec sheets and data come back as proper ruled grids and labelled charts — not walls of text.
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-table-ram-vs-rom.jpg" width="100%"><br>
+<sub><b>RAM vs. ROM</b><br>A clean comparison table with a shaded header and wrapped cells.</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-table-cpu-vs-gpu.jpg" width="100%"><br>
+<sub><b>CPU vs. GPU</b><br>Every row legible, sized to fit — no cramming, no shrinking.</sub>
+</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-chart-population.jpg" width="100%"><br>
+<sub><b>A labelled bar chart</b><br>Each bar carries its value, paired with a data table below.</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-table-sort-comparison.jpg" width="100%"><br>
+<sub><b>Summary comparison</b><br>Merge sort vs. bucket sort across strategy, complexity and use.</sub>
+</td>
+</tr>
+</table>
+
+### ✍️ Long answers, beautifully typeset
+
+Even a page of pure prose reads like a printed textbook — coloured headings, highlighted key terms, clean numbered steps, in a warm handwriting face.
+
+<table>
+<tr>
+<td width="33%" align="center" valign="top">
+<img src="docs/img/gallery-explainer-sorting-intro.jpg" width="100%"><br>
+<sub><b>Coloured headings &amp; key terms</b></sub>
+</td>
+<td width="33%" align="center" valign="top">
+<img src="docs/img/gallery-explainer-palindrome-steps.jpg" width="100%"><br>
+<sub><b>Clear numbered steps</b></sub>
+</td>
+<td width="33%" align="center" valign="top">
+<img src="docs/img/gallery-explainer-bucket-sort.jpg" width="100%"><br>
+<sub><b>Definitions that read easily</b></sub>
+</td>
+</tr>
+</table>
+
+### 💻 It writes code — syntax-highlighted
+
+Fenced code comes back in a monospace hand with keywords, strings and numbers coloured and a rule down the side — the full solution, and the neat one-liner too.
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-code-palindrome.jpg" width="100%"><br>
+<sub><b>The full implementation</b><br>Highlighted Python, exactly as it would print.</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-code-palindrome-oneliner.jpg" width="100%"><br>
+<sub><b>…and the clever shortcut</b><br>The same problem in a single, explained line.</sub>
+</td>
+</tr>
+</table>
+
+### 🎨 It illustrates — and refines on request
+
+Ask for a picture and Muse draws a friendly, coloured illustration — no labels, just a drawing. Then keep the conversation going: *“add a cat beside it.”* It isn't only for fun, either — ask for a flag, a classroom board, or a fresh piece of fruit and it obliges.
+
+<table>
+<tr>
+<td width="33%" align="center" valign="top">
+<img src="docs/img/gallery-illustration-cat.jpg" width="100%"><br>
+<sub><b>A cat for a child</b></sub>
+</td>
+<td width="33%" align="center" valign="top">
+<img src="docs/img/gallery-illustration-dog-and-cat.jpg" width="100%"><br>
+<sub><b>“…now add a cat beside it”</b></sub>
+</td>
+<td width="33%" align="center" valign="top">
+<img src="docs/img/gallery-illustration-mario.jpg" width="100%"><br>
+<sub><b>A familiar face</b></sub>
+</td>
+</tr>
+<tr>
+<td width="33%" align="center" valign="top">
+<img src="docs/img/gallery-illustration-india-flag.jpg" width="100%"><br>
+<sub><b>The Tiranga, to scale</b></sub>
+</td>
+<td width="33%" align="center" valign="top">
+<img src="docs/img/gallery-illustration-apple.jpg" width="100%"><br>
+<sub><b>A glossy red apple</b></sub>
+</td>
+<td width="33%" align="center" valign="top">
+<img src="docs/img/gallery-illustration-blackboard.jpg" width="100%"><br>
+<sub><b>A parent-teacher meeting board</b></sub>
+</td>
+</tr>
+</table>
+
+### 🖇️ One answer, many forms
+
+A single reply can weave prose, a **labelled infographic**, a **table** and a **diagram** together — whatever explains the idea best.
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-infographic-fish-anatomy.jpg" width="100%"><br>
+<sub><b>A labelled infographic</b><br>Fish anatomy, with leader lines to each external feature.</sub>
+</td>
+<td width="50%" align="center" valign="top">
+<img src="docs/img/gallery-diagram-cpu-gpu-tpu.jpg" width="100%"><br>
+<sub><b>Table + concept diagram in one</b><br>CPU, GPU and TPU — compared, then drawn.</sub>
+</td>
+</tr>
+</table>
+
+### 📁 A real chat history, on paper
+
+Every conversation is saved on the tablet. Open the **Chats** drawer to reopen a past thread in your own hand, or start fresh.
+
+<div align="center">
+<img src="docs/img/gallery-interface-chats.jpg" width="52%"><br>
+<sub><b>The Chats drawer</b> — tap to reopen, swipe to delete. It all lives on the device.</sub>
+</div>
 
 ---
 
