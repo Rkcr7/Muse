@@ -1,3 +1,12 @@
+# Secrets. Your API key lives in oracle.env NEXT TO THE BINARY on the tablet and
+# must never enter this repo. oracle.env.example is the template and IS tracked.
+oracle.env
+**/oracle.env
+.env
+**/.env
+*.pem
+*.key
+
 # Build artifacts and pulled/staged files — never committed.
 muse/target/
 muse/dist/
