@@ -61,10 +61,11 @@ It began as a fork of **[Riddle](https://github.com/MaximeRivest/riddle)** — t
 - Every colour, the reply font, and text size are **yours to change**.
 
 ### 📐 A vector-diagram engine
-- The model emits a compact drawing language; Muse renders a **true vector figure** — lines, arrows with solid heads, open/closed/filled polygons, bezier curves, circles, ellipses, arcs, rounded rectangles, **real pie slices**, dashed strokes, and centered text labels — in color.
+- The model emits a compact drawing language; Muse renders a **true vector figure** — lines, arrows with solid heads, polygons, bezier curves, circles, ellipses, arcs, rounded rectangles, **real pie slices**, dashed strokes, and centered text labels — in color.
+- **Sharp or smooth, by choice.** `fillpoly` gives crisp faceted shapes (low-poly, paper-cut, a faceted gem); `fillcurve` gives flowing organic silhouettes (an apple, a leaf, a swan). Ask for a geometric look and you get one.
 - **Style adapts to the subject**: a precise *technical diagram* for structures and science, a clean *chart* for data, a friendly *illustration* for objects and art.
 - **Labels always win.** Every label is painted after the shapes and ringed with a contrasting halo, so no edge, arrow or fill can ever swallow it — whatever order the model drew things in.
-- **Colors that survive e-ink.** The palette is soft-proofed through reMarkable's own ICC profile. Yellow and orange are vivid as *fills* but invisible as thin lines, so a warm stroke is quietly redrawn in red rather than disappearing.
+- **Colors that survive e-ink.** A 27-color natural palette, soft-proofed through reMarkable's own ICC profile. A *fill* is an area, so it dithers and can be any color — a true red apple, brown bark, a navy sea. A thin *line* cannot dither, so a color too pale to read is darkened along its own hue (a yellow line draws as dark gold) instead of vanishing.
 - Figures are **auto-cropped and composed** to sit tidily inside the answer — label widths included, so a long callout is never shaved off the edge.
 
 ### 🧮 Native tables

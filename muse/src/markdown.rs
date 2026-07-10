@@ -74,6 +74,20 @@ pub fn parse(md: &str) -> Vec<Block> {
             } else {
                 blocks.push(Block::Code { lang, lines: code });
             }
+        } else if is_pipe_row(lt) {
+            // A bare Markdown pipe table. The guide asks for a ```table fence, but a
+            // model reaching for familiar Markdown is common, and printing `| :--- |`
+            // on the page is the worst possible outcome. A run of pipe rows is
+            // unambiguous, so render it as the real grid it obviously is.
+            flush_para(&mut blocks, &mut para);
+            let mut src = vec![lt.to_string()];
+            while let Some(peek) = lines.peek() {
+                if !is_pipe_row(peek.trim_start()) {
+                    break;
+                }
+                src.push(lines.next().unwrap().trim_start().to_string());
+            }
+            blocks.push(Block::Table { src });
         } else if let Some((level, rest)) = heading(lt) {
             flush_para(&mut blocks, &mut para);
             blocks.push(Block::Heading { level, spans: parse_inline(rest) });
@@ -106,6 +120,14 @@ fn flush_para(blocks: &mut Vec<Block>, para: &mut Vec<String>) {
 }
 
 /// A horizontal rule: a line of only -, *, or _ (three or more, one kind).
+/// A row of a bare Markdown pipe table: `| Algorithm | Time |`.
+///
+/// Requires a leading pipe and at least two in total, so an ordinary sentence that
+/// merely contains a `|` is never mistaken for a table.
+fn is_pipe_row(s: &str) -> bool {
+    s.starts_with('|') && s.matches('|').count() >= 2
+}
+
 fn is_hr(s: &str) -> bool {
     for c in ['-', '*', '_'] {
         if s.len() >= 3 && s.chars().all(|ch| ch == c) {
@@ -377,6 +399,32 @@ mod tests {
         assert_eq!(b.len(), 2);
         assert!(matches!(&b[0], Block::Paragraph { spans } if spans[0].text == "line one line two"));
         assert!(matches!(&b[1], Block::Paragraph { spans } if spans[0].text == "second para"));
+    }
+
+    #[test]
+    fn a_bare_markdown_pipe_table_becomes_a_real_grid() {
+        // The guide asks for a ```table fence, but models reach for Markdown. Left as
+        // prose this prints `| :--- |` on the page.
+        let b = parse("intro\n\n| Algo | Time |\n| :--- | :--- |\n| Merge | O(n log n) |\n\nafter");
+        let tables: Vec<_> = b
+            .iter()
+            .filter_map(|x| match x {
+                Block::Table { src } => Some(src),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tables.len(), 1, "the pipe rows must form one table: {b:?}");
+        assert_eq!(tables[0].len(), 3, "header, separator and body row are captured");
+        // The prose around it survives as prose.
+        assert!(b.iter().any(|x| matches!(x, Block::Paragraph { .. })), "{b:?}");
+    }
+
+    #[test]
+    fn a_sentence_containing_a_pipe_is_not_a_table() {
+        let b = parse("Use grep foo | wc -l to count them.");
+        assert!(!b.iter().any(|x| matches!(x, Block::Table { .. })), "{b:?}");
+        let b = parse("| only one pipe starts this");
+        assert!(!b.iter().any(|x| matches!(x, Block::Table { .. })), "{b:?}");
     }
 
     #[test]

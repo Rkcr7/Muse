@@ -16,11 +16,13 @@
 //!   arrow x1 y1 x2 y2     line + a solid head, sized from the current width
 //!   poly x1 y1 x2 y2 ...  open polyline (great for single-line art)
 //!   polygon x1 y1 ...     closed polygon
-//!   fillpoly x1 y1 ...    solid filled polygon
+//!   fillpoly x1 y1 ...    solid filled polygon (straight edges)
+//!   fillcurve x1 y1 ...   solid shape with a SMOOTH closed outline (leaf, apple)
 //!   curve x1 y1 cx cy x2 y2   quadratic bezier (or 4 points -> cubic)
 //!   circle cx cy r        outline
 //!   disc cx cy r          filled circle
-//!   ellipse cx cy rx ry
+//!   ellipse cx cy rx ry   outline
+//!   fillellipse cx cy rx ry   solid ellipse (cast shadows, eyes, glints, leaves)
 //!   rect x y w h          outline
 //!   rrect x y w h r       rounded outline
 //!   box x y w h           filled rectangle
@@ -32,10 +34,9 @@
 //!                         drawn through it AND a line drawn after it, whatever
 //!                         order the model emitted them in
 
+use crate::panel;
 use crate::script;
-use crate::surface::{
-    PixFmt, Surface, BLACK, BLUE, CYAN, FADED, GREEN, ORANGE, PURPLE, RED, VIOLET, WHITE, YELLOW,
-};
+use crate::surface::{PixFmt, Surface, BLACK, WHITE};
 use crate::theme;
 use ab_glyph::FontRef;
 
@@ -53,10 +54,12 @@ enum Cmd {
     Arrow(f32, f32, f32, f32),
     Poly(Vec<(f32, f32)>, bool), // closed?
     FillPoly(Vec<(f32, f32)>),   // solid filled polygon
+    FillCurve(Vec<(f32, f32)>),  // solid shape with a smooth closed outline
     Curve(Vec<(f32, f32)>),      // 3 points = quadratic, 4 = cubic
     Circle(f32, f32, f32),
     Disc(f32, f32, f32),
     Ellipse(f32, f32, f32, f32),
+    FillEllipse(f32, f32, f32, f32),
     Rect(f32, f32, f32, f32),
     Box(f32, f32, f32, f32),
     RRect(f32, f32, f32, f32, f32), // x, y, w, h, corner radius (outline)
@@ -96,36 +99,138 @@ fn hex565(s: &str) -> Option<u16> {
     Some(rgb565(r, g, b))
 }
 
+/// The drawing palette: 27 natural colours, each the value a FILL should take.
+///
+/// An earlier version folded these together — `brown` became orange, `navy`
+/// became blue, `maroon` became rose — because measured through the ICC profile
+/// their *undithered* proofs collapse to within dE 12 of one another. That
+/// reasoning holds for a stroke, which cannot dither. It is wrong for a fill:
+/// a filled shape is an AREA, and dithering over an area is exactly how Gallery 3
+/// reaches its ~20,000 colours. Folding cost every drawing its realism — a brown
+/// trunk came out orange, and a red apple came out pink.
+///
+/// So a colour has two lives. Here is what it means as a fill; `stroke_ink` says
+/// what it must become when there is no area to dither.
+///
+/// Each value is the most colourful one the PANEL can actually show for that hue,
+/// found by proofing the whole RGB cube through the ICC profile and taking the
+/// maximum chroma within a tight band of the intended hue and lightness. Asking for
+/// a more saturated sRGB does not help — photographs of the tablet show a fill lands
+/// close to its single-pixel proof, because the display's gamut really is this
+/// small. Two traps, both hit while deriving these:
+///   * hue is undefined at low chroma, so the search must be constrained in DEVICE
+///     space, not proof space — otherwise "the most colourful brown" is a blue.
+///   * some colours *are* their mutedness. Drive tan or olive to the gamut edge and
+///     you get pure orange and grey. Their saturation is capped instead.
+const INKS: &[(&str, u16)] = &[
+    // structural
+    ("black", rgb565(0x00, 0x00, 0x00)),
+    ("white", rgb565(0xFF, 0xFF, 0xFF)),
+    ("gray", rgb565(0x80, 0x80, 0x80)),
+    // blues
+    ("blue", rgb565(0x00, 0x00, 0xFF)),
+    ("navy", rgb565(0x10, 0x30, 0xA8)),
+    ("skyblue", rgb565(0x58, 0x78, 0xE8)),
+    ("cyan", rgb565(0x40, 0x98, 0xB8)),
+    ("teal", rgb565(0x20, 0x80, 0x80)),
+    // purples
+    ("violet", rgb565(0x40, 0x30, 0xF8)),
+    ("magenta", rgb565(0xB0, 0x68, 0xF8)),
+    ("purple", rgb565(0x78, 0x28, 0xB0)),
+    // warms
+    ("red", rgb565(0xE0, 0x00, 0x00)),
+    ("crimson", rgb565(0xC8, 0x00, 0x38)),
+    ("maroon", rgb565(0x68, 0x10, 0x20)),
+    ("rose", rgb565(0xFF, 0x00, 0x87)),
+    ("pink", rgb565(0xF8, 0x78, 0xB0)),
+    ("orange", rgb565(0xF8, 0x78, 0x00)),
+    ("amber", rgb565(0xF0, 0xA8, 0x20)),
+    ("yellow", rgb565(0xF8, 0xE0, 0x20)),
+    ("gold", rgb565(0xF8, 0xA8, 0x10)),
+    // earth — deliberately NOT driven to the gamut edge: these colours ARE their
+    // mutedness. Maxing tan's chroma turns it into pure orange, olive into grey.
+    ("brown", rgb565(0x58, 0x48, 0x38)),
+    ("tan", rgb565(0xD0, 0xA8, 0x58)),
+    ("sienna", rgb565(0xC0, 0x50, 0x30)),
+    // greens — the panel is weakest here; these are the most colourful greens it has
+    ("green", rgb565(0x00, 0x90, 0x20)),
+    ("forest", rgb565(0x00, 0x60, 0x28)),
+    ("olive", rgb565(0x60, 0x60, 0x50)),
+    ("lime", rgb565(0x88, 0xD8, 0x00)),
+];
+
+/// Spellings that mean one of the [`INKS`] rather than a colour of their own.
+const ALIASES: &[(&str, &str)] = &[
+    ("grey", "gray"),
+    ("darkgray", "gray"),
+    ("darkgrey", "gray"),
+    ("silver", "gray"),
+    ("lightgray", "gray"),
+    ("lightgrey", "gray"),
+    ("darkblue", "navy"),
+    ("lightblue", "skyblue"),
+    ("azure", "skyblue"),
+    ("indigo", "violet"),
+    ("darkgreen", "forest"),
+    ("beige", "tan"),
+    ("sepia", "sienna"),
+    ("chocolate", "brown"),
+];
+
 pub(crate) fn color_of(name: &str) -> Option<u16> {
     let n = name.trim().to_ascii_lowercase();
     if n.starts_with('#') {
         return hex565(&n);
     }
-    // Every name maps onto one of the ~10 colours the Paper Pro's Gallery 3 panel
-    // can actually resolve. The display is CMY+white subtractive, so most nominal
-    // hues soft-proof onto each other: measured against reMarkable's ICC profile,
-    // cyan~teal collapse at dE 0.9, brown~sepia at 1.4, red~crimson at 5.5,
-    // yellow~gold at 7.0, and navy~black at 8.9 (dE < 12 reads as "the same
-    // colour"). Rather than hand the model a palette full of duplicates, the
-    // aliases below fold onto colours that are pairwise >= dE 12 apart.
-    // See the rmpp-color-profile note for the full measurements.
-    Some(match n.as_str() {
-        // --- the nine native colours: safe for strokes, text and fills ---
-        "black" => BLACK,
-        "white" => WHITE,
-        "gray" | "grey" | "darkgray" | "darkgrey" | "lightgray" | "lightgrey" | "silver" => FADED,
-        "blue" | "navy" | "darkblue" | "skyblue" | "lightblue" => BLUE,
-        "cyan" | "teal" | "azure" => CYAN,
-        "red" | "rose" | "crimson" | "maroon" => RED,
-        "green" | "lime" => GREEN,
-        "yellow" | "gold" | "amber" => YELLOW,
-        "magenta" | "pink" => PURPLE,
-        // --- extended: verified >= dE 12, but pale/light — best as FILLS ---
-        "orange" | "brown" | "tan" | "beige" => ORANGE,
-        "violet" | "purple" | "indigo" => VIOLET,
-        "darkgreen" | "forest" => GREEN,
-        _ => return None,
-    })
+    let n = ALIASES
+        .iter()
+        .find(|(from, _)| *from == n)
+        .map_or(n.as_str(), |(_, to)| to);
+    INKS.iter().find(|(k, _)| *k == n).map(|(_, c)| *c)
+}
+
+/// Split RGB565 back into 8-bit channels.
+fn unpack565(c: u16) -> (u8, u8, u8) {
+    let r = ((c >> 11) & 0x1F) as u32;
+    let g = ((c >> 5) & 0x3F) as u32;
+    let b = (c & 0x1F) as u32;
+    (
+        ((r * 255) / 31) as u8,
+        ((g * 255) / 63) as u8,
+        ((b * 255) / 31) as u8,
+    )
+}
+
+/// What a colour must become when it is drawn as a STROKE — a line, an outline,
+/// an arrowhead, a leader or a label.
+///
+/// Gallery 3 reaches its gamut by dithering ink over an area. A one-pixel-wide
+/// stroke has no area, so it lands on the panel's raw response to that ink, which
+/// [`panel::lightness`] reads straight out of reMarkable's ICC profile. Orange
+/// measures L 83 there and yellow L 94: on white paper they are barely there.
+///
+/// Rather than swap the hue out, we walk the colour down its own ramp until the
+/// panel can hold it. An orange line comes back a deep burnt orange, not a pink
+/// one, and the rule needs no table — so it covers `#rrggbb` hex too.
+///
+/// Black and white are exempt. White is how a label rides on a dark fill, and how
+/// a highlight sits on a coloured shape; darkening it would ruin both.
+pub(crate) fn stroke_ink(c: u16) -> u16 {
+    if c == WHITE || c == BLACK {
+        return c;
+    }
+    let (mut r, mut g, mut b) = unpack565(c);
+    // Scaling all three channels together holds the hue while dropping the value.
+    // Black reads L 33, so this always terminates.
+    for _ in 0..16 {
+        if panel::lightness(r, g, b) <= panel::STROKE_MAX_L {
+            break;
+        }
+        r = (r as u16 * 84 / 100) as u8;
+        g = (g as u16 * 84 / 100) as u8;
+        b = (b as u16 * 84 / 100) as u8;
+    }
+    rgb565(r, g, b)
 }
 
 const LABEL_TTF: &[u8] = include_bytes!("../fonts/AtkinsonHyperlegible-Regular.ttf");
@@ -188,6 +293,9 @@ impl Diagram {
                 "poly" | "polyline" if n.len() >= 4 => cmds.push(Cmd::Poly(pairs(&n), false)),
                 "polygon" if n.len() >= 6 => cmds.push(Cmd::Poly(pairs(&n), true)),
                 "fillpoly" | "fill" if n.len() >= 6 => cmds.push(Cmd::FillPoly(pairs(&n))),
+                "fillcurve" | "blob" | "smoothfill" if n.len() >= 6 => {
+                    cmds.push(Cmd::FillCurve(pairs(&n)))
+                }
                 "curve" | "bezier" if n.len() >= 6 => cmds.push(Cmd::Curve(pairs(&n))),
                 "circle" if n.len() >= 3 => cmds.push(Cmd::Circle(n[0], n[1], n[2])),
                 "disc" | "fillcircle" | "dot_big" if n.len() >= 3 => {
@@ -195,6 +303,9 @@ impl Diagram {
                 }
                 "ellipse" | "oval" if n.len() >= 4 => {
                     cmds.push(Cmd::Ellipse(n[0], n[1], n[2], n[3]))
+                }
+                "fillellipse" | "filloval" | "ellipsefill" if n.len() >= 4 => {
+                    cmds.push(Cmd::FillEllipse(n[0], n[1], n[2], n[3]))
                 }
                 "rect" if n.len() >= 4 => cmds.push(Cmd::Rect(n[0], n[1], n[2], n[3])),
                 "box" | "fillrect" if n.len() >= 4 => cmds.push(Cmd::Box(n[0], n[1], n[2], n[3])),
@@ -242,7 +353,9 @@ impl Diagram {
                     acc(*a, *b);
                     acc(*c2, *d);
                 }
-                Cmd::Poly(pts, _) | Cmd::FillPoly(pts) | Cmd::Curve(pts) => {
+                // A Catmull-Rom spline passes through each control point and may bow
+                // a little past one between them; the 5% pad below absorbs that.
+                Cmd::Poly(pts, _) | Cmd::FillPoly(pts) | Cmd::Curve(pts) | Cmd::FillCurve(pts) => {
                     for (x, y) in pts {
                         acc(*x, *y);
                     }
@@ -254,7 +367,7 @@ impl Diagram {
                     acc(*cx - *r, *cy - *r);
                     acc(*cx + *r, *cy + *r);
                 }
-                Cmd::Ellipse(cx, cy, rx, ry) => {
+                Cmd::Ellipse(cx, cy, rx, ry) | Cmd::FillEllipse(cx, cy, rx, ry) => {
                     acc(*cx - *rx, *cy - *ry);
                     acc(*cx + *rx, *cy + *ry);
                 }
@@ -345,9 +458,10 @@ impl Diagram {
         let mut labels: Vec<(i32, i32, f32, &str, u16)> = Vec::new();
         for cmd in &self.cmds {
             let col = if t.colors_on { color } else { t.text };
-            // Strokes, outlines, dots and labels cannot dither, so a fill-only
-            // colour is swapped for the nearest one the panel can hold in a line.
-            let sc_col = stroke_safe(col);
+            // Strokes, outlines and labels have no area to dither over, so a colour
+            // too pale for the panel to hold in a line is walked down its own ramp
+            // until it reads. Fills below keep the colour exactly as asked.
+            let sc_col = stroke_ink(col);
             match cmd {
                 Cmd::Color(c) => color = *c,
                 Cmd::Width(x) => wid = (x * sc).round().max(1.0) as i32,
@@ -369,6 +483,10 @@ impl Diagram {
                     let sp: Vec<(i32, i32)> = pts.iter().map(|(x, y)| (px(*x), py(*y))).collect();
                     fill_poly(surf, &sp, col);
                 }
+                Cmd::FillCurve(pts) => {
+                    let sp: Vec<(i32, i32)> = pts.iter().map(|(x, y)| (px(*x), py(*y))).collect();
+                    fill_smooth(surf, &sp, col);
+                }
                 Cmd::Curve(pts) => {
                     let sp: Vec<(i32, i32)> = pts.iter().map(|(x, y)| (px(*x), py(*y))).collect();
                     draw_curve(surf, &sp, wid, sc_col);
@@ -376,6 +494,10 @@ impl Diagram {
                 Cmd::Circle(cx, cy, r) => draw_ellipse(surf, px(*cx), py(*cy), rs(*r), rs(*r), wid, sc_col),
                 Cmd::Disc(cx, cy, r) => surf.stamp(px(*cx), py(*cy), rs(*r), col),
                 Cmd::Ellipse(cx, cy, rx, ry) => draw_ellipse(surf, px(*cx), py(*cy), rs(*rx), rs(*ry), wid, sc_col),
+                // A fill: keeps its colour, like disc/box/fillpoly/wedge.
+                Cmd::FillEllipse(cx, cy, rx, ry) => {
+                    fill_ellipse(surf, px(*cx), py(*cy), rs(*rx), rs(*ry), col)
+                }
                 Cmd::Rect(x, y, ww, hh) => {
                     draw_rect(surf, px(*x), py(*y), rs(*ww), rs(*hh), wid, sc_col, dash)
                 }
@@ -496,14 +618,19 @@ impl Table {
         // Ideal (single-line) width per column, capped so one long column can't
         // hog the width — capped columns wrap instead.
         let mut ideal = vec![(fs * 2.0) as i32; ncols];
+        // A column can never be narrower than its longest UNBREAKABLE word:
+        // `wrap_text` will not split one, so the word would be centre-drawn straight
+        // across the cell border ("Suspension", "Strombolian").
+        let mut floor = vec![(fs * 3.0) as i32; ncols];
         for r in &self.rows {
             for (i, c) in r.iter().enumerate() {
                 ideal[i] = ideal[i].max(text_w(c, fs) + 2 * pad);
+                floor[i] = floor[i].max(longest_word_w(c, fs) + 2 * pad);
             }
         }
         let cap = (avail_w as f32 * 0.48) as i32;
-        for w in ideal.iter_mut() {
-            *w = (*w).min(cap);
+        for (i, w) in ideal.iter_mut().enumerate() {
+            *w = (*w).min(cap).max(floor[i]);
         }
         let total: i32 = ideal.iter().sum();
         // If the natural table fits, use it (compact). Otherwise scale columns
@@ -514,11 +641,16 @@ impl Table {
             let scale = avail_w as f32 / total as f32;
             let mut c: Vec<i32> = ideal
                 .iter()
-                .map(|w| ((*w as f32 * scale) as i32).max((fs * 3.0) as i32))
+                .enumerate()
+                .map(|(i, w)| ((*w as f32 * scale) as i32).max(floor[i]))
                 .collect();
+            // Hand any slack to the widest column (the prose one), never to a column
+            // already pinned at its word floor.
             let s: i32 = c.iter().sum();
-            if let Some(last) = c.last_mut() {
-                *last += avail_w - s;
+            if s < avail_w {
+                if let Some(widest) = (0..ncols).max_by_key(|&i| c[i]) {
+                    c[widest] += avail_w - s;
+                }
             }
             c
         };
@@ -625,6 +757,12 @@ const TEXT_REF_PX: f32 = 32.0;
 /// Pixel width of a string in the label font at size `fs` (for wrapping).
 fn text_w(s: &str, fs: f32) -> i32 {
     script::rasterize_line(label_font(), s, fs).width as i32
+}
+
+/// Width of the widest single word in `s` — the narrowest a column can be before
+/// `wrap_text` is forced to overflow, since it never splits a word.
+fn longest_word_w(s: &str, fs: f32) -> i32 {
+    s.split_whitespace().map(|w| text_w(w, fs)).max().unwrap_or(0)
 }
 
 /// Greedy word-wrap `s` to `maxw` pixels; a single over-long word gets its own
@@ -787,6 +925,98 @@ fn bezier3(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32), t: f32) -
     )
 }
 
+/// A solid shape whose outline is a SMOOTH closed curve through the given points.
+///
+/// `fillpoly` joins its points with straight lines, which is right for a roof, a
+/// crystal or a faceted highlight, and wrong for anything organic. Without this a
+/// leaf, an apple or a cloud had to be approximated by overlapping circles, and
+/// the seams showed. Here a closed Catmull-Rom spline is sampled into a dense
+/// polygon and handed to `fill_poly`, so the silhouette curves.
+///
+/// The spline passes exactly through every control point, which is what makes it
+/// predictable for a model emitting coordinates.
+fn fill_smooth(surf: &mut Surface, p: &[(i32, i32)], col: u16) {
+    if p.len() < 3 {
+        fill_poly(surf, p, col);
+        return;
+    }
+    let dense = smooth_closed_path(p);
+    fill_poly(surf, &dense, col);
+}
+
+/// Sample a closed **centripetal** Catmull-Rom spline through `p`.
+///
+/// The uniform form of this spline (the textbook `tension 0.5` basis) overshoots
+/// badly when its control points are unevenly spaced — which is precisely what a
+/// hand-specified outline looks like. A coffee cup came back with pointed petal
+/// lobes bulging out of its rim. Centripetal parameterisation (alpha = 0.5) is
+/// provably free of cusps and self-intersections and hugs the control polygon, so
+/// the curve goes where the coordinates say it should.
+fn smooth_closed_path(p: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let n = p.len();
+    let at = |i: usize| -> (f32, f32) {
+        let q = p[i % n];
+        (q.0 as f32, q.1 as f32)
+    };
+    let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+    for &(x, y) in p {
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    let span = (hi.0 - lo.0).max(hi.1 - lo.1).max(1);
+    let steps = ((span as f32 / n as f32) * 0.5).clamp(6.0, 24.0) as usize;
+
+    // Knot spacing t_{i+1} = t_i + |P_{i+1} - P_i|^0.5 is what makes it centripetal.
+    let knot = |a: (f32, f32), b: (f32, f32)| -> f32 {
+        (b.0 - a.0).hypot(b.1 - a.1).sqrt().max(1e-4)
+    };
+    let mut out: Vec<(i32, i32)> = Vec::with_capacity(n * steps);
+    for i in 0..n {
+        let (p0, p1, p2, p3) = (at(i + n - 1), at(i), at(i + 1), at(i + 2));
+        let t0 = 0.0;
+        let t1 = t0 + knot(p0, p1);
+        let t2 = t1 + knot(p1, p2);
+        let t3 = t2 + knot(p2, p3);
+        for s in 0..steps {
+            // Barry-Goldman pyramid: nested linear interpolations between knots.
+            let t = t1 + (t2 - t1) * (s as f32 / steps as f32);
+            let lerp = |a: (f32, f32), b: (f32, f32), ta: f32, tb: f32| -> (f32, f32) {
+                let w = (tb - t) / (tb - ta);
+                (a.0 * w + b.0 * (1.0 - w), a.1 * w + b.1 * (1.0 - w))
+            };
+            let a1 = lerp(p0, p1, t0, t1);
+            let a2 = lerp(p1, p2, t1, t2);
+            let a3 = lerp(p2, p3, t2, t3);
+            let b1 = lerp(a1, a2, t0, t2);
+            let b2 = lerp(a2, a3, t1, t3);
+            let c = lerp(b1, b2, t1, t2);
+            out.push((c.0.round() as i32, c.1.round() as i32));
+        }
+    }
+    out
+}
+
+/// A solid ellipse, scanline by scanline from the ellipse equation (so it stays
+/// smooth at any size, unlike a polygon approximation).
+///
+/// `disc` only fills a circle, so before this existed a drawing that wanted the
+/// commonest shape in illustration — a soft cast shadow under an object, an eye, a
+/// leaf, a glint — had to fall back to `ellipse`, which is an OUTLINE. Banana
+/// shadows came out as gray rings hanging in the air.
+fn fill_ellipse(surf: &mut Surface, cx: i32, cy: i32, rx: i32, ry: i32, col: u16) {
+    if rx <= 0 || ry <= 0 {
+        return;
+    }
+    for dy in -ry..=ry {
+        let t = dy as f32 / ry as f32;
+        let half = (rx as f32 * (1.0 - t * t).max(0.0).sqrt()).round() as i32;
+        let y = cy + dy;
+        for x in (cx - half)..=(cx + half) {
+            surf.put_px(x, y, col);
+        }
+    }
+}
+
 fn draw_ellipse(surf: &mut Surface, cx: i32, cy: i32, rx: i32, ry: i32, wid: i32, col: u16) {
     let steps = (rx.max(ry) as f32 * 0.6).clamp(16.0, 96.0) as i32;
     let mut prev = (cx + rx, cy);
@@ -834,31 +1064,6 @@ fn arrowhead(surf: &mut Surface, x1: i32, y1: i32, x2: i32, y2: i32, wid: i32, c
         ((bx - nx * half) as i32, (by - ny * half) as i32),
     ];
     fill_poly(surf, &tri, col);
-}
-
-/// Yellow and orange are FILL-ONLY on this panel. Gallery 3 reaches its colours by
-/// dithering cyan/magenta/yellow ink over an AREA; a thin stroke or glyph cannot
-/// dither, so it lands on the ink's own lightness — soft-proofed through
-/// reMarkable's ICC profile, orange sits at L 81 and yellow at L 94, i.e. all but
-/// invisible on white paper.
-///
-/// Nor can the panel offer a darker substitute: scanning the whole warm quadrant
-/// through the profile, the most colourful warm it can render at usable contrast
-/// is plain red (chroma 19) — darken further and the hue actually inverts to a
-/// cool slate. So the best warm STROKE this display has is our rose, and that is
-/// what a yellow or orange line, arc, outline or label becomes here. Fills keep
-/// their colour: an area is exactly where the panel *can* dither, and a legend
-/// swatch must go on agreeing with the wedge it names.
-///
-/// The guide tells the model this rule, but a prompt cannot enforce physics —
-/// across a 50-figure sweep three drawings still outlined clouds and rings in
-/// orange, and they vanished.
-fn stroke_safe(c: u16) -> u16 {
-    if c == YELLOW || c == ORANGE {
-        RED // = ROSE
-    } else {
-        c
-    }
 }
 
 /// Perceptual lightness of an RGB565 colour, 0..255 — decides whether a label
@@ -981,21 +1186,82 @@ mod tests {
         // Dark text -> light halo; light text -> dark halo.
         assert!(luma565(BLACK) < 140, "black is dark");
         assert!(luma565(WHITE) >= 140, "white is light");
-        assert!(luma565(YELLOW) >= 140, "yellow is light — it gets a dark halo");
-        assert!(luma565(BLUE) < 140, "blue is dark — it gets a white halo");
+        let yellow = color_of("yellow").unwrap();
+        let blue = color_of("blue").unwrap();
+        assert!(luma565(yellow) >= 140, "yellow is light — it gets a dark halo");
+        assert!(luma565(blue) < 140, "blue is dark — it gets a white halo");
     }
 
     #[test]
-    fn palette_folds_aliases_onto_resolvable_colours() {
-        // Names the panel cannot separate must land on the same value.
-        assert_eq!(color_of("teal"), color_of("cyan"));
-        assert_eq!(color_of("gold"), color_of("yellow"));
-        assert_eq!(color_of("crimson"), color_of("red"));
-        assert_eq!(color_of("brown"), color_of("orange"));
-        assert_eq!(color_of("purple"), color_of("violet"));
-        // Hex still works, and nonsense is rejected.
+    fn natural_colours_stay_distinct_as_fills() {
+        // These used to fold together — brown became orange, navy became blue,
+        // maroon became rose — which cost every drawing its realism. A fill is an
+        // area and can dither, so each must keep its own value.
+        for (a, b) in [
+            ("brown", "orange"),
+            ("navy", "blue"),
+            ("maroon", "red"),
+            ("crimson", "red"),
+            ("teal", "cyan"),
+            ("gold", "yellow"),
+            ("purple", "violet"),
+            ("pink", "magenta"),
+            ("forest", "green"),
+            ("rose", "red"),
+        ] {
+            assert_ne!(color_of(a), color_of(b), "`{a}` must not collapse onto `{b}`");
+        }
+        // `red` is a true red, not the magenta-leaning rose used for body text.
+        let (r, g, b) = unpack565(color_of("red").unwrap());
+        assert!(r > 180 && g < 60 && b < 60, "red is #{r:02x}{g:02x}{b:02x}");
+        // Aliases still resolve, hex still works, nonsense is still rejected.
+        assert_eq!(color_of("grey"), color_of("gray"));
+        assert_eq!(color_of("darkgreen"), color_of("forest"));
         assert_eq!(color_of("#ff0000"), Some(rgb565(255, 0, 0)));
         assert_eq!(color_of("chartreuse"), None);
+    }
+
+    #[test]
+    fn every_named_ink_is_legible_once_it_becomes_a_stroke() {
+        for (name, fill) in INKS {
+            let s = stroke_ink(*fill);
+            if *name == "white" {
+                assert_eq!(s, *fill, "white must survive: it labels dark fills");
+                continue;
+            }
+            let (r, g, b) = unpack565(s);
+            assert!(
+                panel::lightness(r, g, b) <= panel::STROKE_MAX_L,
+                "`{name}` is still too pale as a stroke (L {})",
+                panel::lightness(r, g, b),
+            );
+        }
+    }
+
+    #[test]
+    fn stroke_ink_darkens_only_what_the_panel_cannot_hold() {
+        // Dark, saturated inks pass straight through, hue intact.
+        for name in ["blue", "red", "green", "navy", "maroon", "brown", "black"] {
+            let c = color_of(name).unwrap();
+            assert_eq!(stroke_ink(c), c, "`{name}` already reads as a line");
+        }
+        // Pale ones are walked down their OWN ramp, so the hue survives: a yellow
+        // line goes dark gold, never pink.
+        let (r, g, b) = unpack565(stroke_ink(color_of("yellow").unwrap()));
+        assert!(r > b && g > b, "darkened yellow stays warm: #{r:02x}{g:02x}{b:02x}");
+        let (r, g, b) = unpack565(stroke_ink(color_of("orange").unwrap()));
+        assert!(r > g && g >= b, "darkened orange stays orange: #{r:02x}{g:02x}{b:02x}");
+        // And the rule covers hex, which the guide now encourages for fills.
+        let pale = hex565("#fff0a0").unwrap();
+        let (r, g, b) = unpack565(stroke_ink(pale));
+        assert!(panel::lightness(r, g, b) <= panel::STROKE_MAX_L);
+    }
+
+    /// `#rrggbb` for a named ink, so tests name colours by meaning rather than by a
+    /// literal that goes stale the next time the palette is re-derived.
+    fn hex_of(name: &str) -> String {
+        let (r, g, b) = unpack565(color_of(name).unwrap());
+        format!("#{r:02x}{g:02x}{b:02x}")
     }
 
     /// Render a source block onto a white RGB32 buffer and hand back the pixels.
@@ -1020,24 +1286,153 @@ mod tests {
     }
 
     #[test]
-    fn fill_only_colours_fall_back_to_rose_on_a_stroke_but_not_a_fill() {
-        assert_eq!(stroke_safe(YELLOW), RED);
-        assert_eq!(stroke_safe(ORANGE), RED);
-        assert_eq!(stroke_safe(BLUE), BLUE, "a stroke-safe colour is untouched");
-        assert_eq!(stroke_safe(BLACK), BLACK);
+    fn a_pale_stroke_is_darkened_but_a_pale_fill_is_not() {
+        // A yellow *line* cannot dither, so it must not render as plain yellow.
+        let yellow_line = render_buf("canvas 100 100\nwidth 3\ncolor yellow\nline 10 50 90 50");
+        let raw_yellow = render_buf(&format!(
+            "canvas 100 100\nwidth 3\ncolor {}\nsolid\nbox 0 0 0 0",
+            hex_of("yellow")
+        ));
+        assert_ne!(yellow_line, raw_yellow);
 
-        // A yellow *line* must render exactly as a rose line — it cannot dither.
-        let geom = "canvas 100 100\nwidth 3\nline 10 50 90 50";
+        // Concretely: it is drawn in the darkened yellow, not in yellow itself.
+        let dark = stroke_ink(color_of("yellow").unwrap());
+        let (r, g, b) = unpack565(dark);
+        let hex = format!("#{r:02x}{g:02x}{b:02x}");
         assert_eq!(
-            render_buf(&format!("{geom}\ncolor yellow\nline 10 50 90 50")),
-            render_buf(&format!("{geom}\ncolor red\nline 10 50 90 50")),
-            "a yellow stroke should fall back to rose",
+            yellow_line,
+            render_buf(&format!("canvas 100 100\nwidth 3\ncolor {hex}\nline 10 50 90 50")),
+            "a yellow stroke renders as its darkened self",
         );
-        // A yellow *fill* must keep its colour — an area is where dithering works.
+
+        // A yellow *fill* keeps its colour exactly — an area is where dithering works.
+        assert_eq!(
+            render_buf("canvas 100 100\ncolor yellow\nbox 10 10 80 80"),
+            render_buf(&format!("canvas 100 100\ncolor {}\nbox 10 10 80 80", hex_of("yellow"))),
+            "a yellow fill must stay yellow",
+        );
         assert_ne!(
             render_buf("canvas 100 100\ncolor yellow\nbox 10 10 80 80"),
-            render_buf("canvas 100 100\ncolor red\nbox 10 10 80 80"),
-            "a yellow fill must stay yellow",
+            render_buf(&format!("canvas 100 100\ncolor {hex}\nbox 10 10 80 80")),
+            "a fill must not be darkened",
+        );
+    }
+
+    #[test]
+    fn a_column_never_narrows_below_its_longest_unbreakable_word() {
+        // A long one-word label in column 0 beside a wordy prose column. Squeezed to
+        // a narrow page the scaler used to crush column 0 below the width of
+        // "Strombolian", and wrap_text — which never splits a word — let it spill
+        // across the cell border.
+        let t = Table::parse(&[
+            "| Type | Description |".to_string(),
+            "| Strombolian | Frequent mild bursts of incandescent cinder, lava bombs \
+             and glowing ash rising from a persistently open vent |"
+                .to_string(),
+            "| Suspension | A deck hung from cables strung between two tall towers, \
+             carrying the load in tension along the main cable |"
+                .to_string(),
+        ]);
+        let fs = 20.0;
+        let pad = (fs * 0.55) as i32;
+        for avail in [300, 460, 900, 1600] {
+            let lay = t.layout(avail, fs);
+            let inner0 = lay.cols[0] - 2 * pad;
+            for word in ["Strombolian", "Suspension", "Type"] {
+                assert!(
+                    text_w(word, fs) <= inner0,
+                    "at page width {avail} the first column ({}px inner) is too \
+                     narrow for `{word}` ({}px) — it will cross the border",
+                    inner0,
+                    text_w(word, fs),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_smooth_outline_hugs_its_control_points_instead_of_ballooning() {
+        // Unevenly spaced points — a cup rim: a couple of close points, then a long
+        // run down the side. Uniform Catmull-Rom overshoots here and blows the
+        // silhouette out into pointed petal lobes. Centripetal must stay close.
+        let cup = [(40, 30), (52, 30), (60, 32), (66, 80), (34, 80), (28, 32)];
+        let path = smooth_closed_path(&cup);
+        let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+        for &(x, y) in &cup {
+            lo = (lo.0.min(x), lo.1.min(y));
+            hi = (hi.0.max(x), hi.1.max(y));
+        }
+        let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
+        // Allow a small, honest bow outside the control hull — but nothing like the
+        // 30%+ excursions the uniform spline produced.
+        let (mx, my) = (w / 10, h / 10);
+        for &(x, y) in &path {
+            assert!(
+                x >= lo.0 - mx && x <= hi.0 + mx && y >= lo.1 - my && y <= hi.1 + my,
+                "point ({x},{y}) balloons outside the control hull \
+                 [{}..{}]x[{}..{}]",
+                lo.0, hi.0, lo.1, hi.1,
+            );
+        }
+        // And it really does pass through the control points it was given.
+        for c in cup {
+            assert!(
+                path.iter().any(|&q| (q.0 - c.0).abs() <= 1 && (q.1 - c.1).abs() <= 1),
+                "the curve must pass through {c:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn fillcurve_bows_outward_where_fillpoly_cuts_the_corner() {
+        // Four points on a circle. `fillpoly` connects them as a diamond; `fillcurve`
+        // rounds them into a disc. So the midpoint of an edge — inside the circle but
+        // OUTSIDE the diamond — is painted by one and not the other. That is the whole
+        // difference between a faceted silhouette and an organic one.
+        let pts = "20 50 50 20 80 50 50 80";
+        let poly = render_buf(&format!("canvas 100 100\ncolor black\nfillpoly {pts}"));
+        let curve = render_buf(&format!("canvas 100 100\ncolor black\nfillcurve {pts}"));
+        assert_ne!(poly, curve, "a smooth fill must differ from a straight one");
+
+        let painted = |b: &[u8]| b.chunks(4).filter(|p| p[0] < 40 && p[2] < 40).count();
+        assert!(
+            painted(&curve) > painted(&poly),
+            "the curve bows outside the diamond, so it covers more: {} vs {}",
+            painted(&curve),
+            painted(&poly),
+        );
+        // It is a FILL: a pale colour is not darkened.
+        assert_eq!(
+            render_buf(&format!("canvas 100 100\ncolor yellow\nfillcurve {pts}")),
+            render_buf(&format!("canvas 100 100\ncolor {}\nfillcurve {pts}", hex_of("yellow"))),
+        );
+        // Degenerate input falls back to a polygon rather than panicking.
+        let _ = render_buf("canvas 100 100\nfillcurve 10 10 20 20");
+    }
+
+    #[test]
+    fn fillellipse_is_solid_bounded_like_its_outline_and_keeps_its_colour() {
+        // Solid, not an outline: the centre pixel must be painted.
+        let buf = render_buf("canvas 100 100\ncolor black\nfillellipse 50 50 40 20");
+        let (w, mid) = (160usize, 80usize);
+        let c = (mid * w + mid) * 4;
+        assert!(buf[c] < 40 && buf[c + 1] < 40 && buf[c + 2] < 40, "centre must be filled");
+        // Wider than tall, as asked — and it is an ellipse, not a circle.
+        let top = ((mid - 60) * w + mid) * 4;
+        assert!(buf[top] > 200, "well above the ellipse stays white");
+
+        // Bounded exactly like the outline form.
+        assert_eq!(
+            parse("fillellipse 50 40 30 20").bounds(),
+            parse("ellipse 50 40 30 20").bounds(),
+        );
+        // It is a FILL, so a pale colour is not darkened.
+        assert_eq!(
+            render_buf("canvas 100 100\ncolor yellow\nfillellipse 50 50 40 20"),
+            render_buf(&format!(
+                "canvas 100 100\ncolor {}\nfillellipse 50 50 40 20",
+                hex_of("yellow")
+            )),
         );
     }
 

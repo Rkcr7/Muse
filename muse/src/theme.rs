@@ -45,8 +45,17 @@ pub fn theme() -> &'static Theme {
 
 impl Theme {
     fn from_env() -> Self {
+        // Every role here paints glyphs or hairlines, never an area — so it cannot
+        // dither, and a colour the panel can't hold in a stroke would come out as
+        // near-white text. The config form only offers colours that read, but a
+        // hand-edited oracle.env can say anything, so run the same guard the
+        // diagram renderer uses on its strokes.
         let c = |key: &str, default: u16| -> u16 {
-            std::env::var(key).ok().and_then(|v| parse_color(&v).or_else(|| crate::diagram::color_of(&v))).unwrap_or(default)
+            std::env::var(key)
+                .ok()
+                .and_then(|v| parse_color(&v).or_else(|| crate::diagram::color_of(&v)))
+                .map(crate::diagram::stroke_ink)
+                .unwrap_or(default)
         };
         let colors_on = !matches!(
             std::env::var("MUSE_COLORS").ok().as_deref(),

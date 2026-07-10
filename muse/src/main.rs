@@ -16,6 +16,7 @@ mod markdown;
 mod memory;
 mod notebook;
 mod oracle;
+mod panel;
 mod pen;
 mod power;
 mod qtfb;
