@@ -292,16 +292,62 @@ fn turn_text(ctx: &TurnContext) -> String {
     )
 }
 
+/// Replace every ```draw block with a one-line placeholder. A figure's commands
+/// are pure RENDERING — they carry no meaning the surrounding prose doesn't
+/// already say — so resending them as conversation history burns thousands of
+/// tokens on coordinates and distracts the model from the new question.
+/// ```table and fenced code blocks are deliberately left intact: their contents
+/// ARE part of the answer, and a follow-up may ask about them.
+fn strip_draw_blocks(reply: &str) -> String {
+    let mut out = String::with_capacity(reply.len());
+    let mut lines = reply.lines();
+    while let Some(line) = lines.next() {
+        let lt = line.trim_start();
+        if lt.starts_with("```") {
+            let info = lt.trim_start_matches('`').trim();
+            if matches!(
+                info.split_whitespace().next(),
+                Some("draw") | Some("diagram") | Some("muse-draw")
+            ) {
+                // Skip the body and the closing fence (an unterminated block
+                // simply consumes the rest — it would not have rendered anyway).
+                for l in lines.by_ref() {
+                    if l.trim_start().starts_with("```") {
+                        break;
+                    }
+                }
+                out.push_str("[a diagram or drawing was drawn here]\n");
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
 /// The conversation so far, as OpenAI chat message pairs (comma-terminated so
 /// it can be spliced before the current user turn). No diary framing — prior
 /// turns read as a genuine back-and-forth so follow-ups work.
+///
+/// Diagrams are stripped from every turn EXCEPT the most recent one (history is
+/// oldest-first), which keeps its commands verbatim so a follow-up like "make
+/// that node red" can edit the figure Muse just drew. This is the hybrid: the
+/// token cost of at most one figure, instead of every figure ever drawn.
 pub fn format_history(history: &[(String, String)]) -> String {
     let mut s = String::new();
-    for (t, r) in history {
+    let newest = history.len().saturating_sub(1);
+    for (i, (t, r)) in history.iter().enumerate() {
+        let reply = if i == newest {
+            r.clone()
+        } else {
+            strip_draw_blocks(r)
+        };
         s.push_str(&format!(
             "{{\"role\":\"user\",\"content\":{}}},{{\"role\":\"assistant\",\"content\":{}}},",
             json_quote(t),
-            json_quote(r),
+            json_quote(&reply),
         ));
     }
     s
@@ -1157,6 +1203,64 @@ mod tests {
     #[test]
     fn format_history_empty_is_empty() {
         assert_eq!(format_history(&[]), "");
+    }
+
+    #[test]
+    fn strip_draw_blocks_replaces_figure_with_placeholder() {
+        let reply = "Here it is:\n```draw\ncanvas 400 300\ndisc 60 60 34\n```\nThat's the shape.";
+        let s = strip_draw_blocks(reply);
+        assert!(s.contains("[a diagram or drawing was drawn here]"));
+        assert!(!s.contains("canvas 400 300"));
+        assert!(!s.contains("disc 60 60 34"));
+        assert!(s.contains("Here it is:") && s.contains("That's the shape."));
+    }
+
+    #[test]
+    fn strip_draw_blocks_keeps_tables_and_code() {
+        let reply = "```table\n| A | B |\n| 1 | 2 |\n```\n```python\nx = 1\n```";
+        assert_eq!(strip_draw_blocks(reply), reply);
+    }
+
+    #[test]
+    fn strip_draw_blocks_handles_several_and_unterminated() {
+        let two = "a\n```draw\nline 0 0 1 1\n```\nb\n```diagram\ndot 5 5\n```\nc";
+        let s = strip_draw_blocks(two);
+        assert_eq!(s.matches("[a diagram or drawing was drawn here]").count(), 2);
+        assert!(!s.contains("line 0 0 1 1") && !s.contains("dot 5 5"));
+        // An unterminated fence consumes the rest rather than leaking commands.
+        let open = "intro\n```draw\ncircle 1 1 1";
+        let s2 = strip_draw_blocks(open);
+        assert!(s2.contains("intro") && !s2.contains("circle 1 1 1"));
+    }
+
+    #[test]
+    fn format_history_handles_multi_diagram_turns() {
+        // An older turn with THREE figures collapses to three placeholders…
+        let older = (
+            "three figures".to_string(),
+            "a\n```draw\ndot 1 1\n```\nb\n```draw\ndot 2 2\n```\nc\n```muse-draw\ndot 3 3\n```".to_string(),
+        );
+        // …while the newest turn keeps ALL of its figures editable.
+        let newest = (
+            "two more".to_string(),
+            "x\n```draw\ncircle 9 9 9\n```\ny\n```diagram\nrect 1 2 3 4\n```".to_string(),
+        );
+        let s = format_history(&[older, newest]);
+        assert_eq!(s.matches("[a diagram or drawing was drawn here]").count(), 3);
+        assert!(!s.contains("dot 1 1") && !s.contains("dot 2 2") && !s.contains("dot 3 3"));
+        assert!(s.contains("circle 9 9 9") && s.contains("rect 1 2 3 4"));
+    }
+
+    #[test]
+    fn format_history_strips_old_diagrams_but_keeps_the_newest() {
+        let older = ("draw a dot".to_string(), "Sure.\n```draw\ndot 1 1\n```".to_string());
+        let newest = ("now a circle".to_string(), "Here.\n```draw\ncircle 2 2 5\n```".to_string());
+        let s = format_history(&[older, newest]);
+        // The older figure is summarized away…
+        assert!(!s.contains("dot 1 1"));
+        assert!(s.contains("[a diagram or drawing was drawn here]"));
+        // …while the most recent one stays editable.
+        assert!(s.contains("circle 2 2 5"));
     }
 
     #[test]

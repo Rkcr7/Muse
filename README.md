@@ -72,6 +72,7 @@ It began as a fork of **[Riddle](https://github.com/MaximeRivest/riddle)** — t
 ### 🧠 It remembers
 - Finished pages — your strokes, a transcription, and the reply — are kept **entirely on the tablet**.
 - Recent pages ride along with each turn, so a conversation actually holds together.
+- **The context stays lean.** A figure's drawing commands are pure rendering, so older turns carry only a `[a diagram or drawing was drawn here]` note instead of hundreds of lines of coordinates — while the **most recent** figure is kept intact, so "make that node red" still works. Tables and code are always kept in full: their contents are part of the answer.
 - Writing **"show me…"** can conjure a past page back in your own hand.
 
 ### ⚡ Made to feel instant & reliable
