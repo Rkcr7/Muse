@@ -13,7 +13,7 @@ A conversational AI that lives on your **reMarkable Paper Pro**. No keyboard, no
 ![Platform](https://img.shields.io/badge/device-reMarkable_Paper_Pro-black)
 ![Built with Rust](https://img.shields.io/badge/built_with-Rust-000000?logo=rust)
 ![Runs on remagic](https://img.shields.io/badge/runs_on-remagic-8A2BE2)
-![License MIT](https://img.shields.io/badge/license-MIT-green)
+![License GPLv3](https://img.shields.io/badge/license-GPLv3-green)
 
 </div>
 
