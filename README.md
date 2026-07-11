@@ -305,7 +305,7 @@ Tap **☰** to slide open a panel of your saved conversations, **newest first**:
 | **Short swipe** ← / → (one finger) | Next / previous page |
 | **Long, deliberate swipe** ← (one finger) | Start a **new page** (kept intentional, so a stray flick won't do it) |
 | **Tap** (one finger) | Press a bar control, a chat row, or the scrubber |
-| **Five-finger tap** | Quit Muse back to the launcher |
+| **Five-finger tap** (a flat, whole-hand tap works) | Quit Muse back to the launcher |
 | **Power — single press** | Sleep (a "the diary sleeps" page shows, then it suspends) |
 | **Power — double press** (within ~0.8 s) | **Crispen** — a full color refresh that develops the page's true colors |
 
@@ -373,6 +373,19 @@ remagic config muse
 This opens a settings form in your browser and prints a **QR code** — scan it to type on your phone. Paste your API key (`MUSE_OPENAI_KEY`). **Muse defaults to Google Gemini** (`gemini-3.5-flash`, medium effort), so a **Gemini key is all you need**; to use OpenAI / OpenRouter / a local server instead, also set the base URL and model. Full reference: [`muse/oracle.env.example`](muse/oracle.env.example).
 
 Now open **Muse**, write a question with the pen, lift the pen, and wait a beat. It writes back.
+
+### Quitting Muse (and if it ever gets stuck)
+
+Muse is a **full-takeover** app — while it's open it takes over the whole screen (the normal reMarkable UI is paused). To leave it:
+
+- **Tap the screen with all five fingers at once** (a flat, whole-hand tap works) → Muse closes and the normal UI comes back.
+- **Power button — single press** puts the tablet to sleep as usual.
+
+> **Escape hatch — if the screen ever wedges:** you're not stuck. From your computer, with the tablet connected, run:
+> ```sh
+> ssh root@10.11.99.1 'systemctl start xochitl'
+> ```
+> That restarts the normal reMarkable UI immediately. (Muse also restores it automatically on exit, and a watchdog brings it back even if the app is force-killed — this is just the manual fallback.)
 
 ---
 
