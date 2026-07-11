@@ -380,6 +380,21 @@ Now open **Muse**, write a question with the pen, lift the pen, and wait a beat.
 
 Set from `remagic config muse` (or an `oracle.env` beside the binary). Every value is optional except the key; defaults are shown.
 
+Run it on your computer and it spins up a **phone-friendly settings form** and a QR code — scan it to fill everything in from your phone. There's a *lot* you can tune here: the model & endpoint, reasoning effort, token cap, temperature, the reply/code fonts and text size, the full per-element color palette, memory depth, pen thickness, streaming speed, and more.
+
+<table>
+<tr>
+<td width="42%" align="center" valign="top">
+<img src="docs/img/config-launch.png" width="100%"><br>
+<sub><b><code>remagic config muse</code></b><br>opens the form + a QR to fill it from your phone.</sub>
+</td>
+<td width="58%" align="center" valign="top">
+<img src="docs/img/config-form.png" width="100%"><br>
+<sub><b>The settings form</b><br>model, key, endpoint, reasoning, tokens, temperature… and much more further down. Your key is stored only on the tablet.</sub>
+</td>
+</tr>
+</table>
+
 > **Set it once — it's saved.** When you finish the form, `remagic config muse` writes your settings to **`oracle.env`** next to the app on the tablet. That file **persists across reboots**, and it is **not** overwritten when you update or reinstall Muse (updates only ship `oracle.env.example`, never your real file). So you enter your key and model **once**; change anything later by re-running `remagic config muse`.
 
 ### Getting an API key and a model
