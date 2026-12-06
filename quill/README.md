@@ -24,6 +24,9 @@ short of reverse-engineering the FPGA transport frame format.
 - `build.sh` — cross-build against the ferrari SDK (~/rm-sdk-3.26) +
   `vendor/libqsgepaper.so` pulled from the device (the SDK comes from
   reMarkable's developer program; build.sh expects it unpacked at
-  `~/rm-sdk-3.26` and the tablet reachable over ssh to fetch the vendor lib)
+  `~/rm-sdk-3.26` and the tablet reachable over ssh to fetch the vendor lib).
+  It reads the vendor lib's exported `swapBuffers` mangling and compiles the
+  matching signature, so the same tree builds for OS 3.27 (four arguments,
+  including `EPContentType`) and OS 3.30 (three arguments).
 
 Exit the demos: power button, 5-finger tap, or SIGTERM.

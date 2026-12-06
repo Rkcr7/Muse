@@ -1,4 +1,4 @@
-# Cross-build toolchain for the reMarkable Paper Pro (Ferrari, aarch64, OS 3.27).
+# Cross-build toolchain for the reMarkable Paper Pro (Ferrari, aarch64).
 # Ubuntu + Rust + the official reMarkable ferrari SDK (glibc 2.38 sysroot + Qt6),
 # which is what the takeover build needs to link the device's vendor Qt libs.
 #
@@ -8,7 +8,14 @@
 # if a newer ferrari toolchain is published.
 FROM ubuntu:24.04
 
-# OS 3.27.0.97 ferrari toolchain — ABI-compatible with the device's 3.27.3.0.
+# OS 3.27.0.97 ferrari toolchain. It cross-builds for 3.27 AND 3.30 devices:
+# the only vendor ABI quill touches is EPFramebuffer::swapBuffers, and
+# quill/build.sh picks the right signature from the libqsgepaper.so it pulls off
+# the device (3.30 dropped the EPContentType argument).
+# There is no published 3.30 SDK to switch to: as of 2026-12-06 the file would be
+#   3.30.0.108/ferrari/remarkable-production-image-6.1.141-ferrari-public-x86_64-toolchain.sh
+# (6.1.141 = the device's own Codex Linux version) and it answers 404.
+# Re-check https://developer.remarkable.com/links before bumping SDK_URL.
 ARG SDK_URL=https://storage.googleapis.com/remarkable-codex-toolchain/3.27.0.97/ferrari/remarkable-production-image-5.7.119-ferrari-public-x86_64-toolchain.sh
 # riddle's build scripts glob ~/rm-sdk-3.26/environment-setup-* — the exact name
 # is historical; install the 3.27 SDK here so those scripts work unchanged.
