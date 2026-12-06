@@ -54,8 +54,14 @@ unsigned long quill_swap(int x, int y, int w, int h, int mode, int full_refresh)
     QFlags<EPFramebuffer::UpdateFlag> flags = full_refresh
         ? EPFramebuffer::UpdateFlag::CompleteRefresh
         : EPFramebuffer::UpdateFlag::NoRefresh;
+#ifdef EPFB_QSGEPAPER_327
     return g_fb->swapBuffers(QRect(x, y, w, h), EPContentType::Mono,
                              (EPScreenMode)mode, flags);
+#else
+    // 3.30 dropped the EPContentType argument; mono/color is carried by the
+    // screen mode and the buffer format the engine already holds.
+    return g_fb->swapBuffers(QRect(x, y, w, h), (EPScreenMode)mode, flags);
+#endif
 }
 
 // Push a region to glass in COLOR. The aux buffer is RGB32, so colored pixels
@@ -63,9 +69,16 @@ unsigned long quill_swap(int x, int y, int w, int h, int mode, int full_refresh)
 // (flashing) refresh and is slow (~1-3s) — use it for a deliberate "commit".
 unsigned long quill_swap_color(int x, int y, int w, int h) {
     if (!g_fb) return 0;
+#ifdef EPFB_QSGEPAPER_327
     return g_fb->swapBuffers(QRect(x, y, w, h), EPContentType::Color,
                              EPScreenMode::QualityFull,
                              EPFramebuffer::UpdateFlag::CompleteRefresh);
+#else
+    // 3.30: no EPContentType argument. A full-refresh swap of the RGB32 aux
+    // buffer is what the engine treats as a colour commit.
+    return g_fb->swapBuffers(QRect(x, y, w, h), EPScreenMode::QualityFull,
+                             EPFramebuffer::UpdateFlag::CompleteRefresh);
+#endif
 }
 
 void quill_process_events() {
