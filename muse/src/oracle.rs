@@ -885,8 +885,11 @@ impl HttpOracle {
                             }
                         }
                         // Some servers close the stream after a concrete
-                        // finish_reason instead of sending [DONE].
-                        if data.contains("\"finish_reason\":\"") {
+                        // finish_reason instead of sending [DONE]. The value is
+                        // a string ("stop"/"length") on the final event and
+                        // null on every earlier one, so any parsed value ends
+                        // the stream; spacing around the colon varies by server.
+                        if json_str_field(data, "finish_reason").is_some() {
                             finished = true;
                         }
                     }
@@ -958,12 +961,29 @@ fn sentence_cut(text: &str, from: usize) -> Option<usize> {
     cut
 }
 
-/// Extract a top-level string field's value (first match; unescaped).
+/// Pull a JSON *string* value for `key` out of one line of JSON.
+///
+/// Tolerates whitespace around the colon. Real servers differ here: a compact
+/// event (`"content":"hi"`) and a pretty-printed one (`"content": "hi"`, which
+/// is what any server serialising with `json.dumps` defaults to) must parse
+/// identically, or the reply reads as empty. A key whose value is not a string
+/// (`null`, a number, an object) yields None — `"content": null` is the normal
+/// shape of an event that carries no text.
 fn json_str_field(s: &str, key: &str) -> Option<String> {
-    let pat = format!("\"{key}\":\"");
-    let start = s.find(&pat)? + pat.len();
-    let mut chars = s[start..].chars().peekable();
-    Some(decode_json_string(&mut chars))
+    let pat = format!("\"{key}\"");
+    let mut at = 0usize;
+    while let Some(rel) = s[at..].find(&pat) {
+        let after = at + rel + pat.len();
+        let mut rest = s[after..].trim_start();
+        if let Some(r) = rest.strip_prefix(':') {
+            rest = r.trim_start();
+            let body = rest.strip_prefix('"')?;
+            let mut chars = body.chars().peekable();
+            return Some(decode_json_string(&mut chars));
+        }
+        at = after;
+    }
+    None
 }
 
 /// Decode the body of a JSON string — the chars AFTER the opening quote — up to
@@ -1117,6 +1137,26 @@ mod tests {
         // role-only delta (first SSE frame) has no content.
         let role = r#"{"choices":[{"delta":{"role":"assistant"},"index":0}]}"#;
         assert_eq!(sse_delta_content(role), None);
+    }
+
+    #[test]
+    fn sse_tolerates_pretty_printed_json() {
+        // Not every OpenAI-compatible server emits compact JSON: one that
+        // serialises with Python's json.dumps defaults puts a space after the
+        // colon. Reading that as "no content" made every reply arrive empty.
+        let spaced = r#"{"id": "x", "choices": [{"index": 0, "delta": {"content": "Hi!"}, "finish_reason": null}]}"#;
+        assert_eq!(sse_delta_content(spaced).as_deref(), Some("Hi!"));
+        // ...and the finish_reason probe must not depend on the spacing either.
+        let null = r#"{"choices": [{"delta": {"role": "assistant"}, "finish_reason": null}]}"#;
+        assert_eq!(json_str_field(null, "finish_reason"), None);
+        let stop = r#"{"choices": [{"delta": {}, "finish_reason": "stop"}]}"#;
+        assert_eq!(json_str_field(stop, "finish_reason").as_deref(), Some("stop"));
+        // Whitespace and newlines inside a pretty-printed object.
+        let wide = "{\"content\":\n    \"spread out\"}";
+        assert_eq!(json_str_field(wide, "content").as_deref(), Some("spread out"));
+        // A non-string value is not a string field.
+        assert_eq!(json_str_field(r#"{"content": null}"#, "content"), None);
+        assert_eq!(json_str_field(r#"{"content": 7}"#, "content"), None);
     }
 
     #[test]
